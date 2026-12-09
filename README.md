@@ -1,0 +1,60 @@
+# Nakawari
+
+Modèle labo d'interpolation d'images pour l'anime : il dessine les images intermédiaires (中割り, *nakawari*) entre deux
+dessins pour passer un épisode de 24 à 60 i/s, hors ligne, dans le navigateur (WebGPU).
+
+Point de départ : GMFSS « union » (GMFlow + MetricNet + FeatureNet + fusion GridNet, d'après GMFSS_Fortuna / DRBA),
+porté en WebGPU, puis allégé par distillation sur des épisodes d'anime. C'est le moteur de fluidité de Kira Studio ;
+ce dépôt sert à le pousser aussi loin que possible, sans contrainte de compatibilité.
+
+## Contenu
+
+| Chemin | Rôle |
+|---|---|
+| `test/studio-gmfss-wg.js` | noyaux WebGPU (convolutions, attention, splatting…) et graphe enregistré |
+| `test/studio-gmfss.js` | le réseau : liste « image » (une fois par image), « paire », « synthèse » (une fois par image ajoutée) |
+| `test/gmfss.html` | banc : comparaison étape par étape avec PyTorch, chrono, profil (`?profile=1` par étape, `=2` par convolution) |
+| `test/gmfss-suivi.html` | tableau de suivi d'un entraînement (`?run=<nom>`) |
+| `tools/gmfss/train.py` | entraînement de la fusion allégée (distillation + vraies images du milieu) |
+| `tools/gmfss/student.py` | fusion allégée (mêmes couches que GridNet, largeurs réduites) et élagage |
+| `tools/gmfss/export.py` | export des poids f16 pour le WebGPU (+ tenseurs de référence) |
+| `tools/gmfss/triplets.py` | extraction des triplets d'entraînement depuis des vidéos |
+| `tools/gmfss/preview.py` | vidéo de comparaison PyTorch |
+| `tools/gmfss/page.mjs` | ouvre une page de banc dans Chrome sans fenêtre et affiche son journal |
+| `tools/gmfss/suivi.py` | serveur du tableau de suivi (téléphone) |
+
+`tools/.cache/` (ignoré) contient données, runs, poids exportés et vidéos de comparaison. Rien de tout ça n'est publié :
+les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et les épisodes sont protégés.
+
+## Mise en route
+
+- Checkout de [DRBA](https://github.com/routineLife1/DRBA) avec son `.venv` (PyTorch CUDA) et ses poids
+  `weights/train_log_gmfss_union`.
+- Serveur local à la racine : `python -m http.server 8123 --bind 127.0.0.1`.
+- Chrome avec WebGPU et `shader-f16` (le panneau navigateur intégré n'a pas WebGPU).
+
+```
+<DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \
+  --data tools/.cache/gmfss-train/data2,tools/.cache/gmfss-train/data3 --hard tools/.cache/gmfss-train/hard \
+  --focus 1 --prune tools/.cache/gmfss-train/essai3/last.pt
+<DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/export.py --drba <DRBA> --fusion <run>/last.pt --out tools/.cache/gmfss-slim4
+node tools/gmfss/page.mjs "test/gmfss.html?half=1&dir=gmfss-slim4&size=1920x1152&profile=1"
+```
+
+La validation de `train.py` utilise les 63 triplets de `tools/.cache/studio-bench/` (banc de Kira Studio).
+
+## Où on en est (RTX 4060, 1920×1152, f16)
+
+| Modèle | Banc (dB) | Écart sur les combats | Image ajoutée | Fusion | Paire |
+|---|---|---|---|---|---|
+| GMFSS d'origine | 20,66 | – | 267 ms | – | ~290 ms |
+| slim3 (28/56/96) | 20,68 | 18,5 | 81 ms | 72 ms | 347 ms |
+| slim4 (20/40/64) | 20,66 | 21,2 | 53 ms | 42 ms | 347 ms |
+
+Rendu réel de 10 s en 4K 60 i/s, slim3 → slim4 : One Piece 79,0 → 62,8 s ; Demon Slayer 63,5 → 51,4 s ;
+Jujutsu Kaisen 87,6 → 76,9 s. Aucune différence visible à l'œil.
+
+Profil d'une paire : transformer de GMFlow 240 ms (dont ~160 ms d'attention), métrique 22 ms ; par image (en cache
+d'une paire à l'autre) 38 ms. En anime, il y a 6 à 7 images ajoutées par paire : la fusion domine le temps total.
+
+Suite : [ROADMAP.md](ROADMAP.md).

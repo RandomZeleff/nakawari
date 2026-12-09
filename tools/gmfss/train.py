@@ -1,0 +1,301 @@
+# Trial training of the light GMFSS fusion (student.py). GMFlow, MetricNet, FeatureNet and RIFE stay frozen; the
+# narrow fusion starts from the original's channels and learns from it (distillation) and from real middle drawings.
+# Local feasibility trial only: it starts from and copies the GMFSS union weights, whose licence is not stated.
+#
+#   py -3.13 -B tools/gmfss/train.py --drba <DRBA checkout> [--widths 28,56,96] [--iters 20000] [--name essai]
+#
+# Samples: tools/.cache/gmfss-train/ (triplets.py). Validation: the 63 triplets of tools/.cache/studio-bench.
+# Writes runs in tools/.cache/gmfss-train/<name>/: last.pt (resumed automatically), train.log.
+import os, sys, argparse, time, json, math, queue, threading
+sys.dont_write_bytecode = True
+ap = argparse.ArgumentParser()
+ap.add_argument('--drba', required=True)
+ap.add_argument('--widths', default='28,56,96')
+ap.add_argument('--iters', type=int, default=20000)
+ap.add_argument('--batch', type=int, default=8)
+ap.add_argument('--lr', type=float, default=1e-4)
+ap.add_argument('--name', default='essai')
+ap.add_argument('--every', type=int, default=1000, help='validation interval')
+ap.add_argument('--data', help='folder written by triplets.py (default tools/.cache/gmfss-train)')
+ap.add_argument('--hard', help='folder of held-out large-motion samples (triplets.py), validated too')
+ap.add_argument('--init', help='checkpoint of an earlier run to start from (same widths)')
+ap.add_argument('--prune', help='checkpoint of a wider run: start from its strongest channels instead of the original')
+ap.add_argument('--focus', type=float, default=0.0, help='extra loss weight where things move or the student is far off')
+args = ap.parse_args()
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [HERE, os.path.abspath(args.drba)]
+import numpy as np, torch, torch.nn.functional as F
+from PIL import Image
+import models.model_gmfss_union.GMFSS as G
+from models.rife_426_heavy.IFNet_HDv3 import IFNet
+from student import slim_from, macs, SlimGridNet, FULL
+torch.set_grad_enabled(True)   # the DRBA softsplat module switches it off on import
+
+DATA = os.path.join(HERE, '..', '.cache', 'gmfss-train')
+BENCH = os.path.join(HERE, '..', '.cache', 'studio-bench')
+RUN = os.path.join(DATA, args.name)
+os.makedirs(RUN, exist_ok=True)
+SAMPLES = args.data or DATA
+CUDA = torch.device('cuda')
+torch.manual_seed(1)
+rng = np.random.default_rng(1)
+
+
+def log(msg):
+    print(msg, flush=True)
+    with open(os.path.join(RUN, 'train.log'), 'a', encoding='utf-8') as f:
+        f.write(msg + '\n')
+
+
+def splat(x, flow, metric, strMode='soft'):
+    """Softmax splatting (forward warp), same result as the reference operator; no gradient is needed here."""
+    n, c, h, w = x.shape
+    with torch.autocast('cuda', enabled=False):
+        x, flow, e = x.float(), flow.float(), metric.float().exp()
+        v = torch.cat((x * e, e), 1).permute(0, 2, 3, 1).reshape(-1, c + 1)
+        gx = torch.arange(w, device=x.device).view(1, 1, w) + flow[:, 0]
+        gy = torch.arange(h, device=x.device).view(1, h, 1) + flow[:, 1]
+        x0, y0 = gx.floor(), gy.floor()
+        base = (torch.arange(n, device=x.device) * h * w).view(n, 1, 1)
+        out = v.new_zeros(n * h * w, c + 1)
+        for dx in (0, 1):
+            for dy in (0, 1):
+                ix, iy = x0 + dx, y0 + dy
+                wt = (1 - (gx - ix).abs()) * (1 - (gy - iy).abs())
+                inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+                idx = (base + iy.clamp(0, h - 1).long() * w + ix.clamp(0, w - 1).long()).reshape(-1)
+                out.index_add_(0, idx, v * (wt * inside).reshape(-1, 1))
+        out = out.view(n, h, w, c + 1).permute(0, 3, 1, 2)
+        return out[:, :c] / (out[:, c:] + 1e-7)
+
+
+G.warp = splat
+model = G.Model()
+model.load_model(os.path.join(args.drba, 'weights', 'train_log_gmfss_union'), -1)
+model.eval()
+model.device(CUDA)
+teacher = model.fusionnet.requires_grad_(False)
+for net in (model.flownet, model.metricnet, model.feat_ext):
+    net.requires_grad_(False)
+rife = IFNet().to(CUDA).eval().requires_grad_(False)
+sd = torch.load(os.path.join(args.drba, 'weights', 'train_log_gmfss_union', 'rife.pkl'), map_location='cpu')
+rife.load_state_dict({k.replace('module.', ''): v for k, v in sd.items()}, strict=False)
+
+widths = tuple(int(x) for x in args.widths.split(','))
+if args.prune:
+    ck = torch.load(args.prune, map_location='cpu')
+    wider = SlimGridNet(ck['widths'])
+    wider.load_state_dict(ck['student'])
+    student = slim_from(wider, widths).to(CUDA)
+else:
+    student = slim_from(teacher, widths).to(CUDA)
+if args.init:
+    student.load_state_dict(torch.load(args.init)['student'])
+
+grabbed = []
+
+
+def grab(*inputs):
+    grabbed[:] = inputs
+    return teacher(*inputs)
+
+
+model.fusionnet = grab
+
+
+@torch.no_grad()
+def prepare(a, b, t):
+    """Fusion inputs and teacher output for frames a, b (B,3,H,W in 0..1) at time t."""
+    with torch.autocast('cuda'):
+        reuse = model.reuse(a, b, 1.0)
+        half = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
+        mid = rife(torch.cat(half, 1), timestep=t, scale_list=[16, 8, 4, 2, 1])[0]
+        out = model.inference(a, b, reuse, timestep0=t, timestep1=1 - t, rife=mid)
+    return [x.float() for x in grabbed], out.float()
+
+
+# ---- samples ----
+class Joined:
+    """Several samples.bin read as one array (--data a,b,c)."""
+    def __init__(self, parts):
+        self.parts, self.starts = parts, np.cumsum([0] + [len(p) for p in parts])
+
+    def __getitem__(self, idx):
+        out = []
+        for k, p in enumerate(self.parts):
+            local = idx[(idx >= self.starts[k]) & (idx < self.starts[k + 1])] - self.starts[k]
+            if len(local):
+                out.append(np.array(p[local]))
+        return np.concatenate(out)
+
+
+folders = SAMPLES.split(',')
+flag_parts, maps, prob_parts = [], [], []
+for k, folder in enumerate(folders):
+    f = np.fromfile(os.path.join(folder, 'flags.bin'), np.uint8)
+    flag_parts.append(f)
+    maps.append(np.memmap(os.path.join(folder, 'samples.bin'), np.uint8, 'r', shape=(len(f), 3, 384, 384, 3)))
+    pr = np.ones(len(f)) * (2.0 if k > 0 else 1.0)   # later folders (new, fast fights) count double
+    src = os.path.join(folder, 'sources.json')
+    if os.path.exists(src):
+        at = 0
+        for e in json.load(open(src)):
+            if 'spring' in e['name']:
+                pr[at:at + e['count']] *= 0.3   # the 3D film counts less than the drawn sources
+            at += e['count']
+    else:   # first trial: TV anime (967), 2D open film (3483), 3D open film
+        pr[:967] = 3.0
+        pr[967 + 3483:] = 0.3
+    prob_parts.append(pr)
+flags, prob = np.concatenate(flag_parts), np.concatenate(prob_parts)
+samples = Joined(maps) if len(maps) > 1 else maps[0]
+sets = [np.flatnonzero(flags == 1), np.arange(len(flags))]
+probs = [prob[s] / prob[s].sum() for s in sets]
+batches = queue.Queue(8)
+
+
+def loader():
+    while True:
+        sup = rng.random() < 0.5
+        idx = rng.choice(sets[0 if sup else 1], args.batch, p=probs[0 if sup else 1])
+        x = np.array(samples[np.sort(idx)])
+        if rng.random() < 0.5:
+            x = x[:, :, :, ::-1]
+        if rng.random() < 0.5:
+            x = x[:, :, ::-1]
+        if rng.random() < 0.5:
+            x = x.swapaxes(2, 3)
+        if rng.random() < 0.5:
+            x = x[:, ::-1]
+        t = 0.5 if sup else float(rng.uniform(0.15, 0.85))
+        batches.put((torch.from_numpy(np.ascontiguousarray(x)).pin_memory(), t, sup))
+
+
+# ---- validation ----
+bench_ids = json.load(open(os.path.join(BENCH, 'index.json')))
+
+
+def png(name):
+    return torch.from_numpy(np.array(Image.open(os.path.join(BENCH, name + '.png')).convert('RGB'))).permute(2, 0, 1)
+
+
+bench = [[png(f'{i}_{k}') for k in range(3)] for i in bench_ids]
+hard = []
+if args.hard:
+    hf = np.fromfile(os.path.join(args.hard, 'flags.bin'), np.uint8)
+    hm = np.fromfile(os.path.join(args.hard, 'motion.bin'), np.float32)
+    hs = np.memmap(os.path.join(args.hard, 'samples.bin'), np.uint8, 'r', shape=(len(hf), 3, 384, 384, 3))
+    for i in [i for i in np.argsort(-hm) if hf[i]][:64]:
+        hard.append([torch.from_numpy(np.array(hs[i, k])).permute(2, 0, 1) for k in range(3)])
+
+
+@torch.no_grad()
+def validate():
+    """PSNR of both fusions, and gap: how far the student is from the original on the worst 1 % of 16 x 16 areas.
+    The gap is what shows ghosting: against the real frame, a blur often scores better than a sharp shape."""
+    student.eval()
+    res = {}
+    for name, items in (('bench', bench), ('hard', hard)):
+        for a8, gt8, b8 in items:
+            h, w = gt8.shape[1:]
+            pad = (0, -w % 128, 0, -h % 128)
+            a, b = [F.pad(x[None].to(CUDA).float() / 255, pad, mode='replicate') for x in (a8, b8)]
+            inputs, tout = prepare(a, b, 0.5)
+            with torch.autocast('cuda'):
+                sout = student(*inputs)
+            gt = gt8.to(CUDA).float()
+            for key, o in (('student', sout), ('teacher', tout)):
+                o = (o.float()[0, :, :h, :w].clamp(0, 1) * 255).round()
+                res.setdefault((name, key, 'db'), []).append(10 * math.log10(255 ** 2 / ((o - gt) ** 2).mean().item()))
+            d = (sout.float() - tout)[0, :, :h, :w].abs().mean(0)[None] * 255
+            areas = F.avg_pool2d(d, 16, ceil_mode=True).flatten()
+            res.setdefault((name, 'gap'), []).append(areas.topk(max(1, areas.numel() // 100)).values.mean().item())
+    student.train()
+    return {k: float(np.mean(v)) for k, v in res.items()}
+
+
+def report(it):
+    v = validate()
+    line = f'it {it}: bench student {v["bench", "student", "db"]:.3f} dB, original GMFSS {v["bench", "teacher", "db"]:.3f} dB'
+    line += f', gap {v["bench", "gap"]:.2f}'
+    if hard:
+        line += f' | hard: {v["hard", "student", "db"]:.3f} vs {v["hard", "teacher", "db"]:.3f} dB, gap {v["hard", "gap"]:.2f}'
+    log(line)
+
+
+def charb(x):
+    return torch.sqrt(x * x + 1e-6).mean()
+
+
+def edges(x):
+    return x[..., :, 1:] - x[..., :, :-1], x[..., 1:, :] - x[..., :-1, :]
+
+
+def loss_to(out, ref, weight=None):
+    flat = 0.5 * sum(charb(p - q) for p, q in zip(edges(out), edges(ref)))
+    if weight is None:
+        return charb(out - ref) + flat
+    return (weight * torch.sqrt((out - ref) ** 2 + 1e-6)).mean() / weight.mean() + flat
+
+
+def focus(out, ref, a, b):
+    """Per-pixel weight: more where the two drawings differ and where the student is far from the teacher."""
+    with torch.no_grad():
+        moving = F.avg_pool2d((a - b).abs().mean(1, True), 15, 1, 7)
+        wrong = F.avg_pool2d((out - ref).abs().mean(1, True), 15, 1, 7)
+        return 1 + args.focus * ((moving * 4).clamp(0, 1) + (wrong * 15).clamp(0, 2))
+
+
+opt = torch.optim.AdamW(student.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=0)
+scaler = torch.amp.GradScaler('cuda')
+start = 0
+last = os.path.join(RUN, 'last.pt')
+if os.path.exists(last):
+    ck = torch.load(last)
+    student.load_state_dict(ck['student'])
+    opt.load_state_dict(ck['opt'])
+    start = ck['it']
+    log(f'resume at {start}')
+else:
+    full = SlimGridNet(FULL)
+    log(f'widths {widths}: {macs(full) / macs(SlimGridNet(widths)):.2f}x less compute than the original fusion, '
+        f'{len(flags)} samples ({int(flags.sum())} with ground truth)')
+    report(0)
+
+threading.Thread(target=loader, daemon=True).start()
+t0, acc = time.time(), 0.0
+for it in range(start + 1, args.iters + 1):
+    lr = args.lr * min(1, it / 200) * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * it / args.iters)))
+    for g in opt.param_groups:
+        g['lr'] = lr
+    x, t, sup = batches.get()
+    x = x.to(CUDA, non_blocking=True).permute(0, 1, 4, 2, 3).float() / 255
+    inputs, tout = prepare(x[:, 0], x[:, 2], t)
+    with torch.autocast('cuda'):
+        out = student(*inputs)
+    weight = focus(out.float().detach(), tout, x[:, 0], x[:, 2]) if args.focus else None
+    loss = loss_to(out.float(), tout, weight)
+    if sup:
+        truth = x[:, 1]
+        if args.focus:
+            # where even the original is far from the real drawing, the motion cannot be guessed: aiming at the real
+            # drawing there only teaches to superimpose, so the original is followed instead
+            with torch.no_grad():
+                trust = torch.exp(-15 * F.avg_pool2d((tout - truth).abs().mean(1, True), 15, 1, 7))
+                truth = trust * truth + (1 - trust) * tout
+        loss = 0.5 * loss + 0.5 * loss_to(out.float(), truth, weight)
+    opt.zero_grad(set_to_none=True)
+    scaler.scale(loss).backward()
+    scaler.unscale_(opt)
+    torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
+    scaler.step(opt)
+    scaler.update()
+    acc += loss.item()
+    if it % 100 == 0:
+        log(f'it {it}: loss {acc / 100:.4f}, {100 / (time.time() - t0):.2f} it/s')
+        t0, acc = time.time(), 0.0
+    if it % args.every == 0 or it == args.iters:
+        torch.save({'student': student.state_dict(), 'opt': opt.state_dict(), 'it': it, 'widths': widths}, last)
+        report(it)
+        t0 = time.time()
+log('done')

@@ -1,0 +1,6 @@
+# données, runs, poids et vidéos : jonction vers le dépôt de l'extension, jamais publiés
+tools/.cache
+__pycache__/
+*.pt
+*.bin
+*.mp4

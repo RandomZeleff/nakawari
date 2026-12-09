@@ -1,0 +1,189 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Kira Studio : GMFSS WebGPU contre PyTorch</title>
+<!-- Compare chaque étape du portage aux valeurs de tools/gmfss/export.py. Paramètres : ?half=0|1, ?size=WxH (chrono seul) -->
+<pre id="log"></pre>
+<script src="studio-gmfss-wg.js"></script>
+<script src="studio-gmfss.js"></script>
+<script type="module">
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+const q = new URLSearchParams(location.search);
+const DIR = `../tools/.cache/${q.get('dir') || 'gmfss'}/`;
+const bin = async (f) => (await fetch(DIR + f)).arrayBuffer();
+
+async function main() {
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const requiredFeatures = ['timestamp-query', 'shader-f16'].filter((f) => adapter.features.has(f));
+  const { maxStorageBufferBindingSize, maxBufferSize, maxComputeWorkgroupStorageSize: adapterWS } = adapter.limits;
+  const maxComputeWorkgroupStorageSize = Math.min(adapterWS, Number(q.get('ws')) || 32768);
+  const device = await adapter.requestDevice({ requiredFeatures, requiredLimits: { maxStorageBufferBindingSize, maxBufferSize, maxComputeWorkgroupStorageSize } });
+  // ?tune={"PX":4,"G":2,"CB":4} : forme des groupes de threads des convolutions
+  globalThis.GMFSS_TUNE = JSON.parse(q.get('tune') || '{}');
+  log(`mémoire de groupe : ${maxComputeWorkgroupStorageSize} (carte : ${adapterWS}), sous-groupes : ${adapter.features.has('subgroups')}`);
+  const errors = [];
+  device.onuncapturederror = (e) => { if (errors.length < 4) { errors.push(e); log('ERREUR GPU : ' + e.error.message.slice(0, 900)); } };
+  const manifest = await (await fetch(DIR + 'weights.json')).json();
+  const weights = await bin('weights.bin');
+  const half = q.get('half') === '1';
+  const size = q.get('size');
+  const ref = size ? { t: 0.5 } : await (await fetch(DIR + 'ref.json')).json();
+  const [W, H] = size ? size.split('x').map(Number) : [ref.width, ref.height];
+  // ?profile=1 : chaque passe porte le nom de l'opération qui l'a créée, pour le chronométrage détaillé
+  const proto = UPS.GmfssGraph.prototype;
+  if (q.has('profile')) {
+    for (const m of ['conv', 'convT', 'elt', 'instanceNorm', 'layerNorm', 'attention', 'localCorr', 'localProp', 'resize', 'warp', 'convex', 'metricInput', 'splatLink', 'splatGather', 'shuffle']) {
+      const f = proto[m];
+      proto[m] = function (...a) {
+        const n = this.ops.length;
+        const r = f.apply(this, a);
+        const shape = m === 'attention' ? ` ${a[0].w}x${a[0].h} /${a[3]?.splits ?? 1}` : m === 'conv' ? ` ${a[0].split('.').slice(0, 2).join('.').replace(/residual_model_|_model_.*/, '')}` : '';
+        for (let i = n; i < this.ops.length; i++) this.ops[i].name ??= m + shape;
+        if (m === 'conv' || m === 'convT') {
+          const l = this.L[a[0]], o = this.ops[n], px = m === 'conv' ? r.w * r.h : a[1].w * a[1].h;
+          o.macs = px * l.k * l.k * l.cin * l.cout;
+          o.detail = `${a[0].replace('fusion.', '')} ${l.cin}>${l.cout} k${l.k} ${r.w}x${r.h}`;
+        }
+        return r;
+      };
+    }
+  }
+  const net = new UPS.Gmfss(device, weights, manifest, { half, keep: !size && !q.has('chain'), flowArea: Number(q.get('flow')) || undefined });
+  net.setSize(W, H);
+  const c0 = performance.now();
+  await net.compile();
+  log(`compilation des shaders : ${((performance.now() - c0) / 1000).toFixed(1)} s`);
+  log(`${W}x${H} ${half ? 'f16' : 'f32'}, passes : image ${net.frame.ops.length}, paire ${net.pair.ops.length}, synthèse ${net.synth.ops.length}`);
+
+  const f32 = async (name) => new Float32Array(await bin(`ref/${name}.bin`));
+  // NCHW (réf) -> plans de vec4
+  const upload = (t, data, c) => {
+    const n = t.w * t.h, v = new Float32Array(t.planes * n * 4);
+    for (let ch = 0; ch < c; ch++) for (let i = 0; i < n; i++) v[((ch >> 2) * n + i) * 4 + (ch & 3)] = data[ch * n + i];
+    device.queue.writeBuffer(t.buf, 0, t.half ? f16(v) : v);
+  };
+  function f16(v) {
+    const out = new Uint16Array(v.length), f = new Float32Array(1), u = new Uint32Array(f.buffer);
+    for (let i = 0; i < v.length; i++) {
+      f[0] = v[i]; const x = u[0], s = (x >>> 16) & 0x8000, e = ((x >>> 23) & 0xff) - 112; let m = x & 0x7fffff;
+      if (e <= 0) { out[i] = e < -10 ? s : s | ((((m | 0x800000) >> (1 - e)) + 0x1000) >> 13); continue; }
+      out[i] = e >= 31 ? s | 0x7c00 : (s | (e << 10) | (m >> 13)) + ((m >> 12) & 1);
+    }
+    return out;
+  }
+  const read = async (t) => {
+    const bytes = t.planes * t.w * t.h * (t.half ? 8 : 16);
+    const rb = device.createBuffer({ size: bytes, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+    const enc = device.createCommandEncoder(); enc.copyBufferToBuffer(t.buf, 0, rb, 0, bytes); device.queue.submit([enc.finish()]);
+    await rb.mapAsync(GPUMapMode.READ);
+    const raw = rb.getMappedRange().slice(0);
+    rb.destroy();
+    return t.half ? UPS.Gmfss.h2f(new Uint16Array(raw)) : new Float32Array(raw);
+  };
+
+  if (!size) {
+    upload(net.img0, await f32('img0'), 3);
+    upload(net.img1, await f32('img1'), 3);
+    upload(net.rife, await f32('rife'), 3);
+  }
+  net.setTime(ref.t);
+  const timed = async (encode) => {
+    const t0 = performance.now();
+    const enc = device.createCommandEncoder(); encode(enc); device.queue.submit([enc.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    return performance.now() - t0;
+  };
+  const first = [await timed((e) => net.encodePair(e)), await timed((e) => net.encodeSynth(e))];
+  const pair = [], chained = [], synth = [];
+  for (let i = 0; i < 4; i++) {
+    pair.push(await timed((e) => net.encodePair(e)));
+    chained.push(await timed((e) => net.encodePair(e, true)));
+    synth.push(await timed((e) => net.encodeSynth(e)));
+  }
+  const best = (a) => Math.min(...a).toFixed(0);
+  log(`paire ${best(pair)} ms, enchaînée ${best(chained)} ms, image intermédiaire ${best(synth)} ms (premier passage ${first.map((x) => x.toFixed(0))})`);
+  if (q.has('profile')) {
+    for (const [label, ops] of [['une image', net.frame.ops], ['paire', net.pair.ops], ['image intermédiaire', net.synth.ops]]) {
+      const qs = device.createQuerySet({ type: 'timestamp', count: ops.length * 2 });
+      const res = device.createBuffer({ size: ops.length * 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC });
+      const rb = device.createBuffer({ size: ops.length * 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+      const enc = device.createCommandEncoder();
+      ops.forEach((o, i) => {
+        const p = enc.beginComputePass({ timestampWrites: { querySet: qs, beginningOfPassWriteIndex: 2 * i, endOfPassWriteIndex: 2 * i + 1 } });
+        net.g.run(p, [o]);
+        p.end();
+      });
+      enc.resolveQuerySet(qs, 0, ops.length * 2, res, 0);
+      enc.copyBufferToBuffer(res, 0, rb, 0, ops.length * 16);
+      device.queue.submit([enc.finish()]);
+      await rb.mapAsync(GPUMapMode.READ);
+      const t = new BigUint64Array(rb.getMappedRange());
+      const sum = {};
+      let total = 0;
+      const stages = {};
+      ops.forEach((o, i) => {
+        const ms = Number(t[2 * i + 1] - t[2 * i]) / 1e6;
+        sum[o.name] = (sum[o.name] || 0) + ms; stages[o.stage] = (stages[o.stage] || 0) + ms; total += ms;
+      });
+      if (q.get('profile') === '2') {
+        const rows = ops.map((o, i) => ({ o, ms: Number(t[2 * i + 1] - t[2 * i]) / 1e6 })).filter((x) => x.o.macs).sort((x, y) => y.ms - x.ms);
+        const gm = rows.reduce((a, x) => a + x.o.macs, 0) / 1e9, ms = rows.reduce((a, x) => a + x.ms, 0);
+        log(`${label} convolutions : ${gm.toFixed(0)} GMAC en ${ms.toFixed(0)} ms = ${(gm / ms).toFixed(2)} TMAC/s`);
+        for (const x of rows.slice(0, 14)) log(`  ${x.o.detail.padEnd(52)} ${x.ms.toFixed(1)} ms  ${(x.o.macs / 1e9 / x.ms).toFixed(2)} TMAC/s`);
+      }
+      log(`
+${label} : ${total.toFixed(0)} ms`);
+      for (const [k, v] of Object.entries(stages).sort((x, y) => y[1] - x[1])) log(`  [${k}]`.padEnd(36) + ` ${v.toFixed(1)} ms`);
+      for (const [k, v] of Object.entries(sum).sort((x, y) => y[1] - x[1]).slice(0, 16)) log(`  ${k.padEnd(34)} ${v.toFixed(1)} ms`);
+    }
+  }
+  if (size || errors.length) return;
+  // la boucle ci-dessus finit sur une paire enchaînée (img1, img1) : on repart de la vraie paire
+  await timed((e) => net.encodePair(e)); await timed((e) => net.encodeSynth(e));
+
+  // comparaison : écart moyen et maximal, rapportés à l'amplitude moyenne de la référence
+  const check = async (label, t, refName, { channels, slice = 0 } = {}) => {
+    if (!t) return log(label + ' : absent');
+    const r = await f32(refName), shape = ref.tensors[refName];
+    const [, C, h, w] = shape.length === 4 ? shape : [0, 0, 0, 0];
+    const c = channels ?? C, n = w * h;
+    const o = await read(t);
+    let sum = 0, max = 0, amp = 0;
+    for (let ch = 0; ch < c; ch++) for (let i = 0; i < n; i++) {
+      const a = o[(((ch + slice) >> 2) * n + i) * 4 + ((ch + slice) & 3)], b = r[ch * n + i];
+      const d = Math.abs(a - b); sum += d; max = Math.max(max, d); amp += Math.abs(b);
+    }
+    log(`${label.padEnd(16)} ${String(shape.slice(1)).padEnd(13)} écart ${(sum / (c * n)).toExponential(2)}  max ${max.toExponential(2)}  amplitude ${(amp / (c * n)).toFixed(3)}`);
+  };
+  const T = net.g.taps;
+  // ?chain=1 : tampons réutilisés comme dans le Studio (pas d'étapes gardées), seul le contrôle d'enchaînement compte
+  if (!q.has('chain')) for (const n of ['feat_0_0', 'feat_0_1', 'feat_0_2']) await check(n, T[n], n);
+  await check('backbone 1/4', T.backbone_0_0, 'backbone_0_0');
+  await check('backbone 1/8', T.backbone_0_1, 'backbone_0_1');
+  await check('transf 1/8', T.transformer_0_0, 'transformer_0_0');
+  await check('mouvement 1/8', T.flowattn_0, 'flowattn_0', { channels: 2 });
+  await check('transf 1/4', T.transformer_1_0, 'transformer_1_0');
+  await check('mouvement 1/4', T.flowattn_1, 'flowattn_1', { channels: 2 });
+  await check('masque x4', T.upmask_0, 'upmask_0');
+  await check('flow01', T.flow01, 'flow01', { channels: 2 });
+  await check('flow10', T.flow10, 'flow10', { channels: 2 });
+  await check('metric0', T.metric, 'metric0', { channels: 1 });
+  await check('metric1', T.metric, 'metric1', { channels: 1, slice: 1 });
+  for (let k = 0; k < 8; k++) await check('splat_' + k, T['splat_' + k], 'splat_' + k);
+  await check('sortie', T.out, 'out', { channels: 3 });
+
+  // paire enchaînée : (img0, img1) puis (img1, img0) en reprenant img1 doit donner exactement (img1, img0) recalculée
+  const i0 = await f32('img0'), i1 = await f32('img1');
+  const run = async (encode) => { await timed(encode); await timed((e) => net.encodeSynth(e)); return read(net.out); };
+  upload(net.img0, i1, 3); upload(net.img1, i0, 3);
+  const full = await run((e) => net.encodePair(e));
+  upload(net.img0, i0, 3); upload(net.img1, i1, 3);
+  await timed((e) => net.encodePair(e));
+  upload(net.img1, i0, 3);
+  const chain = await run((e) => net.encodePair(e, true));
+  upload(net.img0, i1, 3); upload(net.img1, i0, 3);
+  const again = await run((e) => net.encodePair(e));
+  const maxDiff = (x, y) => x.reduce((m, v, i) => Math.max(m, Math.abs(v - y[i])), 0);
+  log(`paire enchaînée contre recalculée : écart max ${maxDiff(full, chain)} (même paire recalculée deux fois : ${maxDiff(full, again)})`);
+}
+main().catch((e) => log('EXCEPTION ' + e.stack)).finally(() => { window.done = true; });
+</script>
