@@ -13,7 +13,7 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
 
 1. ~~**Attention sur cœurs tensoriels**~~ (A.1) : fait, attention −37 %, paire −12 % ; reste la version un passage (A.3).
 1b. ~~**Moteur de rendu labo en Node + Vulkan**~~ : fait (`native/render.mjs`), rendus −24 à −28 % contre le Studio.
-2. **Mouvement léger NeuFlow v2** à la place de GMFlow (B.1) : la paire est le plus gros bloc unique.
+2. **Mouvement léger NeuFlow v2** (B.1) : essai PyTorch fait, meilleur et 12× plus rapide sans réentraîner ; reste le portage WebGPU.
 3. **Fusion sélective en tuiles denses** (A.5, B.4) : correction lourde seulement sur les zones difficiles.
 4. **Lot de t + noyaux fusionnés** (A.2, A.4) : la fusion est limitée par la mémoire, pas par le calcul.
 5. **Contre le ghosting** : indexation par la distance (C.1) puis champ bidirectionnel BiM-VFI (B.3).
@@ -92,6 +92,28 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
 7. [x] Cache par image entre paires enchaînées.
 
 ## B. Architecture
+
+
+**NeuFlow v2 à la place de GMFlow, essai du 10/12** (`tools/gmfss/neuflow_eval.py`, `neuflow_glue.py`, `preview.py
+--neuflow`). Dépôt officiel [neufieldrobotics/NeuFlow_v2](https://github.com/neufieldrobotics/NeuFlow_v2) (code
+Apache-2.0, poids sans licence explicite) cloné dans `nakawari-deps/`. Branché tel quel, sans rien réentraîner
+(MetricNet, FeatureNet et fusion appris sur GMFlow), mouvement calculé comme GMFSS à demi-taille, les deux sens en
+un lot de 2. RTX 4060, PyTorch f16 :
+
+| Mouvement | Temps d'une paire (1920×1152) | Banc 63 triplets, fusion d'origine / slim4 | Combats, origine / slim4 |
+|---|---|---|---|
+| GMFlow | 567,6 ms | 20,663 / 20,658 dB | 13,290 / 13,355 dB |
+| NeuFlow mixed, 8 passes | 48,2 ms | 20,765 / 20,791 dB | 13,386 / 13,445 dB |
+| **NeuFlow sintel, 8 passes** | **48,1 ms** | **21,119 / 21,145 dB** | 13,353 / 13,416 dB |
+| NeuFlow things, 8 passes | 48,0 ms | 21,073 / 21,094 dB | 13,360 / 13,418 dB |
+| NeuFlow mixed, 4 passes | 40,4 ms | 20,659 / 20,712 dB | 13,375 / 13,436 dB |
+
+Mieux partout (+0,46 dB sur le banc avec les poids sintel) et 12× plus rapide. Ralentis à l'œil (slim4, GMFlow à
+gauche, NeuFlow sintel à droite) : `tools/.cache/studio-compare/neuflow-{onepiece,demonslayer}-ralenti.mp4`.
+Portage WebGPU : tout existe déjà dans le moteur ou presque (convolutions, attention 1/16 à 2 couches, corrélation
+globale = attention avec les coordonnées comme valeurs, corrélation locale rayon 4 calculée à la volée par
+échantillonnage bilinéaire de f1, agrandissement convexe ×8). Ensuite : réapprendre MetricNet + fusion sur ses
+mouvements.
 
 1. [ ] **Mouvement : NeuFlow v2** (2024) : >20 i/s en 512×384 sur Jetson Orin Nano, 10 à 70× plus rapide que l'état de
    l'art à précision proche (chiffres des auteurs). L'entraîner sur l'anime, appris de GMFlow et d'AnimeRun.

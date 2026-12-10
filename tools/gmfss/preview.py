@@ -1,4 +1,6 @@
 # Side-by-side slow motion (4x): original GMFSS on the left, the light fusion of a train.py checkpoint on the right.
+# With --neuflow <NeuFlow_v2 dir>:<checkpoint>:<iters>: the light fusion on both sides, GMFlow motion on the left,
+# NeuFlow v2 motion on the right.
 # PyTorch preview with the RIFE of GMFSS union (the Studio uses its lite RIFE).
 #
 #   <python> -I -B tools/gmfss/preview.py --drba <DRBA> --ck <last.pt> --video v.mp4 --out cmp.mp4 [--seconds 5]
@@ -14,6 +16,7 @@ ap.add_argument('--out', required=True)
 ap.add_argument('--from', dest='start', type=float, default=30)
 ap.add_argument('--to', type=float, default=60)
 ap.add_argument('--seconds', type=float, default=5)
+ap.add_argument('--neuflow', help='<NeuFlow_v2 dir>:<mixed|sintel|things>:<iters>')
 args = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.abspath(args.drba)]
@@ -22,6 +25,11 @@ from PIL import Image, ImageDraw, ImageFont
 import models.model_gmfss_union.GMFSS as G
 from models.rife_426_heavy.IFNet_HDv3 import IFNet
 from student import SlimGridNet
+NF = None
+if args.neuflow:
+    nf_root, nf_name, nf_iters = args.neuflow.rsplit(':', 2)
+    sys.path.insert(0, os.path.abspath(nf_root))
+    from neuflow_glue import load_neuflow, NeuFlowPair
 torch.set_grad_enabled(False)
 CUDA = torch.device('cuda')
 W, H, FPS = 1280, 720, 24000 / 1001
@@ -70,6 +78,9 @@ def grab(*inputs):
 
 
 model.fusionnet = grab
+gmflow = model.flownet
+if args.neuflow:
+    NF = NeuFlowPair(load_neuflow(nf_root, nf_name), int(nf_iters))
 
 raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-ss', str(args.start), '-t', str(args.to - args.start), '-i', args.video,
                                '-vf', f'scale={W}:{H}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'])
@@ -122,7 +133,8 @@ def write(left, right):
     global count
     im = Image.fromarray(np.concatenate((left, right), 1))
     d = ImageDraw.Draw(im)
-    for x, text in ((0, 'GMFSS d’origine'), (W, f'Allégé (pas {ck["it"]})')):
+    labels = ('Mouvement GMFlow', f'Mouvement NeuFlow v2 ({nf_name})') if NF else ('GMFSS d’origine', f'Allégé (pas {ck["it"]})')
+    for x, text in ((0, labels[0]), (W, labels[1])):
         d.rectangle((x + 12, 12, x + 28 + d.textlength(text, font=font), 58), fill=(0, 0, 0))
         d.text((x + 20, 16), text, font=font, fill=(255, 255, 255))
     d.line((W, 0, W, H), fill=(255, 255, 255), width=3)
@@ -140,7 +152,11 @@ for k, (i, hold) in enumerate(drawings):
         continue
     a, b = tensor(i), tensor(nxt)
     with torch.autocast('cuda'):
+        model.flownet = gmflow
         reuse = model.reuse(a, b, 1.0)
+        if NF:
+            model.flownet = NF
+            reuse2 = model.reuse(a, b, 1.0)
         half = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
     write(a8, a8)
     for s in range(1, steps):
@@ -149,6 +165,9 @@ for k, (i, hold) in enumerate(drawings):
             mid = rife(torch.cat(half, 1), timestep=t, scale_list=[16, 8, 4, 2, 1])[0]
             orig = model.inference(a, b, reuse, timestep0=t, timestep1=1 - t, rife=mid)
             light = student(*[x.float() for x in grabbed])
+            if NF:
+                model.inference(a, b, reuse2, timestep0=t, timestep1=1 - t, rife=mid)
+                orig, light = light, student(*[x.float() for x in grabbed])
         write(image(orig), image(light))
     if k % 10 == 0:
         print(f'{k}/{len(drawings)} drawings', flush=True)

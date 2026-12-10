@@ -19,7 +19,8 @@ ce dépôt sert à le pousser aussi loin que possible, sans contrainte de compat
 | `tools/gmfss/student.py` | fusion allégée (mêmes couches que GridNet, largeurs réduites) et élagage |
 | `tools/gmfss/export.py` | export des poids f16 pour le WebGPU (+ tenseurs de référence) |
 | `tools/gmfss/triplets.py` | extraction des triplets d'entraînement depuis des vidéos |
-| `tools/gmfss/preview.py` | vidéo de comparaison PyTorch |
+| `tools/gmfss/preview.py` | vidéo de comparaison PyTorch (`--neuflow` : GMFlow contre NeuFlow v2) |
+| `tools/gmfss/neuflow_eval.py`, `neuflow_glue.py` | NeuFlow v2 à la place de GMFlow : qualité et temps |
 | `tools/gmfss/page.mjs` | ouvre une page de banc dans Chrome sans fenêtre et affiche son journal |
 | `tools/gmfss/suivi.py` | serveur du tableau de suivi (téléphone) |
 | `native/render.mjs` | **moteur de rendu labo** : vidéo → 60 i/s par Nakawari, ffmpeg + dawn.node (Vulkan, cœurs tensoriels) |
