@@ -12,7 +12,7 @@ image ajoutée 53 ms (fusion 42, splatting 9) ; 6 à 7 images ajoutées par pair
 Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au détail plus bas.
 
 1. ~~**Attention sur cœurs tensoriels**~~ (A.1) : fait, attention −37 %, paire −12 % ; reste la version un passage (A.3).
-1b. **Moteur de rendu labo en Node + Vulkan** (A.1) : Vulkan seul fait déjà paire −33 %, image ajoutée −17 % contre Chrome.
+1b. ~~**Moteur de rendu labo en Node + Vulkan**~~ : fait (`native/render.mjs`), rendus −24 à −28 % contre le Studio.
 2. **Mouvement léger NeuFlow v2** à la place de GMFlow (B.1) : la paire est le plus gros bloc unique.
 3. **Fusion sélective en tuiles denses** (A.5, B.4) : correction lourde seulement sur les zones difficiles.
 4. **Lot de t + noyaux fusionnés** (A.2, A.4) : la fusion est limitée par la mémoire, pas par le calcul.
@@ -63,6 +63,22 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
    le coup même sans cœurs tensoriels. Restent : un seul passage façon FlashAttention 2 (remise à l'échelle des
    sorties via la mémoire de groupe), blocs de clés plus longs, l'attention globale 80×48 (valeurs en f32, non
    couverte). Note : dawn.node quitte sans message si on recrée un deuxième réseau dans le même processus.
+
+   **Moteur de rendu labo, fait le 10/12** (`native/render.mjs`) : ffmpeg décode, même pilotage que le Studio
+   (dessins tenus, coupes, paires enchaînées : 84 paires dont 81 enchaînées sur One Piece, comme Chrome), ffmpeg
+   encode en HEVC NVENC avec le son. Sortie à la taille source (pas d'Anime4K). Même image que le Studio : 37,8 dB
+   en moyenne (l'écart restant = passe Anime4K du Studio et codecs). 10 s, 1080p → 60 i/s, RTX 4060 :
+
+   | Extrait | Studio Chrome (1080p) | Node D3D12 | Node Vulkan | Node Vulkan + matrices |
+   |---|---|---|---|---|
+   | One Piece 1095 | 61,6 s | 63,9 s | 51,8 s | **45,9 s (−25 %)** |
+   | Demon Slayer 19, 12:00-12:10 | 48,9 s | | | **37,2 s (−24 %)** |
+   | JJK S2E17, 12:00-12:10 | 72,9 s | | | **52,5 s (−28 %)** |
+
+   Piège trouvé : dawn.node rend les lectures GPU plus tard que Chrome ; sans attente, les tests de dessin tenu
+   s'accumulaient, le suivi repartait de zéro tous les 8 dessins et seules 133 images sur 557 étaient calculées.
+   On attend donc dès 3 tests en suspens. Reste ~15 % d'attentes (GPU seul ≈ 39 s sur One Piece) : décision de
+   coupe et tests lus sans bloquer, décodage/encodage en parallèle.
 2. [ ] **Noyaux fusionnés.** ANVIL (2026) mesure sur RIFE que les convolutions ne font que ~5 % des cycles : le reste
    est limité par la mémoire. PReLU, sommes résiduelles et redimensionnements à fondre dans les convolutions ;
    ConvTranspose → PixelShuffle.

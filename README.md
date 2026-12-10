@@ -22,6 +22,8 @@ ce dépôt sert à le pousser aussi loin que possible, sans contrainte de compat
 | `tools/gmfss/preview.py` | vidéo de comparaison PyTorch |
 | `tools/gmfss/page.mjs` | ouvre une page de banc dans Chrome sans fenêtre et affiche son journal |
 | `tools/gmfss/suivi.py` | serveur du tableau de suivi (téléphone) |
+| `native/render.mjs` | **moteur de rendu labo** : vidéo → 60 i/s par Nakawari, ffmpeg + dawn.node (Vulkan, cœurs tensoriels) |
+| `engine/interp.js`, `engine/rife.js` | suivi des dessins tenus et des coupes, RIFE lite : copiés de l'extension (src/) |
 | `native/gmfss-node.mjs` | tout le moteur sous dawn.node : exactitude contre PyTorch, chrono paire / image (`--tensor 0/1`) |
 | `native/probe.mjs`, `native/gemm.mjs` | hors navigateur (dawn.node, Vulkan) : sonde et banc des cœurs tensoriels |
 | `test/tensor-probe.html` | même sonde dans Chrome |
@@ -38,6 +40,8 @@ les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et le
 - Hors navigateur : `npm install --ignore-scripts webgpu` dans un dossier à part, copier `C:/Windows/System32/vulkan-1.dll`
   à côté de `dist/win32-x64/dawn.node` (sinon Dawn n'arrive pas à charger Vulkan, erreur 87), puis
   `node native/gemm.mjs <ce dossier>`.
+- Rendu : `tools/.cache/rife/` doit contenir `rife425_lite.json` et `.bin` (models/ de l'extension), puis
+  `node native/render.mjs <ce dossier> <vidéo> <sortie.mp4> [--from 12:00 --to 12:10] [--dir gmfss-slim4]`.
 
 ```
 <DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \
