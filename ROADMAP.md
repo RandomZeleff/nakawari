@@ -13,7 +13,7 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
 
 1. ~~**Attention sur cœurs tensoriels**~~ (A.1) : fait, attention −37 %, paire −12 % ; reste la version un passage (A.3).
 1b. ~~**Moteur de rendu labo en Node + Vulkan**~~ : fait (`native/render.mjs`), rendus −24 à −28 % contre le Studio.
-2. **Mouvement léger NeuFlow v2** (B.1) : essai PyTorch fait, meilleur et 12× plus rapide sans réentraîner ; reste le portage WebGPU.
+2. ~~**Mouvement léger NeuFlow v2**~~ (B.1) : porté en WebGPU, paire enchaînée 166 → 75 ms, rendus −24 à −38 % de plus. Reste : réapprendre MetricNet + fusion sur ses mouvements.
 3. **Fusion sélective en tuiles denses** (A.5, B.4) : correction lourde seulement sur les zones difficiles.
 4. **Lot de t + noyaux fusionnés** (A.2, A.4) : la fusion est limitée par la mémoire, pas par le calcul.
 5. **Contre le ghosting** : indexation par la distance (C.1) puis champ bidirectionnel BiM-VFI (B.3).
@@ -114,6 +114,32 @@ Portage WebGPU : tout existe déjà dans le moteur ou presque (convolutions, att
 globale = attention avec les coordonnées comme valeurs, corrélation locale rayon 4 calculée à la volée par
 échantillonnage bilinéaire de f1, agrandissement convexe ×8). Ensuite : réapprendre MetricNet + fusion sur ses
 mouvements.
+
+**Portage WebGPU, fait le 10/12** (`export.py --neuflow <dépôt>:sintel`, poids dans `tools/.cache/gmfss-neuflow` avec la
+fusion slim4 ; `#neuflows` dans `test/studio-gmfss.js`). Nouveaux noyaux : corrélation locale (10 × 10 produits aux
+points entiers puis interpolation, exact car linéaire), sortie de raffinement, agrandissement convexe ×8, ×2 au plus
+proche, vues sur des plans. Encodeur par image (gardé d'une paire à l'autre), transformeur 1/16 et contexte par paire.
+Exactitude contre PyTorch (512×384) : mouvement 1,2e-2 / 3,5e-2, image finale 1,1e-3 (GMFlow porté : 2,8e-2 / 1,7e-3).
+La convolution 8×8 pas 8 demande 34 Ko de mémoire de groupe : les outils Node demandent le maximum de la carte (48 Ko) ;
+dans Chrome il faudra le demander aussi (ou la passer en dépliage ×8 + 1×1).
+
+| 1920×1152, Vulkan + matrices | GMFlow (slim4) | NeuFlow (mouvement 640×384) | NeuFlow (960×576) |
+|---|---|---|---|
+| Paire complète | 194 ms | **103 ms** | 132 ms |
+| Paire enchaînée | 166 ms | **75 ms** | 102 ms |
+| Mouvement seul (liste « paire ») | 121 ms | 34 ms (1/16 : 8, 1/8 : 22,5, ×8 : 3,9) | 55 ms |
+
+Rendus 10 s, 1080p → 60 i/s (`native/render.mjs --dir gmfss-neuflow`) :
+
+| Extrait | Studio Chrome | Node GMFlow | **Node NeuFlow** |
+|---|---|---|---|
+| One Piece 1095 | 61,6 s | 45,9 s | **34,9 s (−43 %)** |
+| Demon Slayer 19 | 48,9 s | 37,2 s | **29,5 s (−40 %)** |
+| JJK S2E17 | 72,9 s | 52,5 s | **32,7 s (−55 %)** |
+
+Comparaisons à l'œil : `tools/.cache/studio-compare/{jjk17,ds19}-gmflow-neuflow-ralenti.mp4` (côte à côte, demi-vitesse).
+Suites : corrélation plus rapide (1/8 = 22,5 ms, 8 passes × 2 sens), essayer 4-6 passes, mouvement 960×576 si la
+qualité le justifie, réapprendre MetricNet + fusion sur NeuFlow.
 
 1. [ ] **Mouvement : NeuFlow v2** (2024) : >20 i/s en 512×384 sur Jetson Orin Nano, 10 à 70× plus rapide que l'état de
    l'art à précision proche (chiffres des auteurs). L'entraîner sur l'anime, appris de GMFlow et d'AnimeRun.

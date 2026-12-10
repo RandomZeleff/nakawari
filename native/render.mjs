@@ -62,7 +62,7 @@ const want = ['shader-f16', 'subgroups', 'timestamp-query', 'chromium-experiment
 const L = adapter.limits;
 const device = await adapter.requestDevice({
   requiredFeatures: want,
-  requiredLimits: { maxStorageBufferBindingSize: L.maxStorageBufferBindingSize, maxBufferSize: L.maxBufferSize, maxComputeWorkgroupStorageSize: Math.min(L.maxComputeWorkgroupStorageSize, 32768) },
+  requiredLimits: { maxStorageBufferBindingSize: L.maxStorageBufferBindingSize, maxBufferSize: L.maxBufferSize, maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize },
 });
 let gpuErrors = 0;
 device.addEventListener?.('uncapturederror', (e) => { if (gpuErrors++ < 4) console.log('ERREUR GPU', e.error.message.slice(0, 800)); });
@@ -85,7 +85,8 @@ fi.setSpan(3.01 * fd);
 const DBG = process.env.DBG ? [] : null;
 if (DBG) { const r = fi.timeline.resolve.bind(fi.timeline); fi.timeline.resolve = (e, dup) => { DBG.push([e.t.toFixed(3), e.changed?.toFixed(4), dup]); return r(e, dup); }; }
 if (!(await fi.ready)) throw new Error('RIFE : poids introuvables (tools/.cache/rife)');
-const gmfss = await UPS.GmfssSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'gmfss-slim4')) + '/' });
+const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
+const gmfss = await UPS.GmfssSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'gmfss-slim4')) + '/', flowArea });
 
 // ---------------------------------------------------------------- ffmpeg
 const pre = (H >= 720 ? 'bt709' : 'bt601');

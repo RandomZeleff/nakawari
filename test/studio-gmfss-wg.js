@@ -68,6 +68,7 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_inde
       if (post === 'relu') s += ' r = max(r, vec4f(0.));';
       if (post === 'gelu') s += ' r = gelu(r);';
       if (post === 'tanh10') s += ' r = tanh(r) * 10.;';
+      if (post === 'leaky') s += ' r = max(r, vec4f(0.)) + 0.1 * min(r, vec4f(0.));';
       s += ` dst[(g0 + ${g}u) * oPlane + oy * p.outW + ox0 + ${n}u] = ${vt(dh)}(r); }\n`;
     }
     s += '}\n';
@@ -535,6 +536,95 @@ ${MAIN} {
 }
 `;
 
+  // ---- NeuFlow v2 ----
+  // Agrandissement ×2 au plus proche (F.interpolate nearest), multiplié par gain ; écrit à partir du plan dOff de dst
+  const up2WGSL = ({ sh, dh }) => `${head([sh], dh, 'W: u32, H: u32, dOff: u32, gain: f32')}
+${MAIN} {
+  if (id.x >= p.W * 2u || id.y >= p.H * 2u) { return; }
+  let v = vec4f(in0[id.z * p.W * p.H + (id.y / 2u) * p.W + id.x / 2u]) * p.gain;
+  dst[(p.dOff + id.z) * p.W * p.H * 4u + id.y * p.W * 2u + id.x] = ${vt(dh)}(v);
+}
+`;
+  // Corrélation locale (CorrBlock, rayon 4) : f0(x) · f1(x + mouvement + (dx, dy)) / √128, f1 lu en bilinéaire avec des
+  // zéros hors image (grid_sample, align_corners). Comme la lecture est linéaire, on calcule les 10 × 10 produits aux
+  // points entiers voisins puis on les interpole. Canal k = (dx + 4) * 9 + (dy + 4) ; 81 canaux, 21 plans.
+  const corrWGSL = ({ sh, dh, planes }) => `${head([sh, sh, false], dh, 'W: u32, H: u32, dOff: u32, _b: u32')}
+${MAIN} {
+  if (id.x >= p.W || id.y >= p.H) { return; }
+  let n = p.W * p.H; let i = id.y * p.W + id.x;
+  var q: array<vec4f, ${planes}>;
+  for (var c = 0u; c < ${planes}u; c++) { q[c] = vec4f(in0[c * n + i]); }
+  let pt = vec2f(id.xy) + in2[i].xy;
+  let b = floor(pt); let f = pt - b;
+  let x0 = i32(b.x) - 4; let y0 = i32(b.y) - 4;
+  var d: array<f32, 100>;
+  for (var r = 0; r < 10; r++) {
+    let y = y0 + r;
+    for (var c = 0; c < 10; c++) {
+      let x = x0 + c;
+      var s = 0.;
+      if (x >= 0 && y >= 0 && x < i32(p.W) && y < i32(p.H)) {
+        let j = u32(y) * p.W + u32(x);
+        for (var k = 0u; k < ${planes}u; k++) { s += dot(q[k], vec4f(in1[k * n + j])); }
+      }
+      d[r * 10 + c] = s * ${1 / Math.sqrt(planes * 4)};
+    }
+  }
+  for (var o = 0u; o < 21u; o++) {
+    var v = vec4f(0.);
+    for (var e = 0u; e < 4u; e++) {
+      let k = o * 4u + e;
+      if (k < 81u) {
+        let dx = k / 9u; let dy = k % 9u; let a = dy * 10u + dx;
+        v[e] = (1. - f.x) * (1. - f.y) * d[a] + f.x * (1. - f.y) * d[a + 1u] + (1. - f.x) * f.y * d[a + 10u] + f.x * f.y * d[a + 11u];
+      }
+    }
+    dst[(p.dOff + o) * n + i] = ${vt(dh)}(v);
+  }
+}
+`;
+  // Sortie d'un raffinement : mouvement + Δ (canaux 0-1) ; contexte d'itération = hardtanh(canaux 2-65, ±4), écrit
+  // dans l'entrée X du raffinement suivant (plans dOff…dOff+15), puis le plan (mouvement, rayon 4, 0).
+  const refineOutWGSL = (xh) => `${xh ? 'enable f16;' : ''}
+struct P { W: u32, H: u32, dOff: u32, _b: u32 };
+@group(0) @binding(0) var<storage, read> y: array<vec4f>;
+@group(0) @binding(1) var<storage, read> fin: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> fout: array<vec4f>;
+@group(0) @binding(3) var<storage, read_write> X: array<${vt(xh)}>;
+@group(0) @binding(4) var<uniform> p: P;
+${MAIN} {
+  if (id.x >= p.W || id.y >= p.H) { return; }
+  let n = p.W * p.H; let i = id.y * p.W + id.x;
+  var cur = y[i];
+  for (var j = 0u; j < 16u; j++) {
+    let nxt = y[(j + 1u) * n + i];
+    X[(p.dOff + j) * n + i] = ${vt(xh)}(clamp(vec4f(cur.z, cur.w, nxt.x, nxt.y), vec4f(-4.), vec4f(4.)));
+    cur = nxt;
+  }
+  let fl = fin[i].xy + y[i].xy;
+  fout[i] = vec4f(fl, 0., 0.);
+  X[(p.dOff + 16u) * n + i] = ${vt(xh)}(vec4f(fl, 4., 0.));
+}
+`;
+  // Agrandissement convexe ×8 de NeuFlow (softmax sur 9 voisins ; masque : canal j * 64 + ky * 8 + kx), × 8
+  const convex8WGSL = (mh) => `${head([mh, false], false, 'W: u32, H: u32, _a: u32, _b: u32')}
+${MAIN} {
+  let W = p.W; let H = p.H;
+  if (id.x >= W * 8u || id.y >= H * 8u) { return; }
+  let n = W * H; let c = id.xy / 8u; let k = id.xy % 8u;
+  let i = c.y * W + c.x;
+  var m: array<f32, 9>; var top = -1e30;
+  for (var j = 0u; j < 9u; j++) { let ch = j * 64u + k.y * 8u + k.x; m[j] = vec4f(in0[(ch / 4u) * n + i])[ch % 4u]; top = max(top, m[j]); }
+  var sum = 0.; var acc = vec2f(0.);
+  for (var j = 0; j < 9; j++) {
+    let x = i32(c.x) + j % 3 - 1; let y = i32(c.y) + j / 3 - 1;
+    let e = exp(m[j] - top); sum += e;
+    if (x >= 0 && y >= 0 && x < i32(W) && y < i32(H)) { acc += e * in1[u32(y) * W + u32(x)].xy; }
+  }
+  dst[id.y * W * 8u + id.x] = vec4f(8. * acc / sum, 0., 0.);
+}
+`;
+
   // Les 14 canaux d'entrée de MetricNet : images, erreur de déplacement, mouvements, occultations
   const metricInWGSL = (sh, dh) => `${head([sh, sh, false, false], dh, 'W: u32, H: u32, _a: u32, _b: u32')}
 ${SAMPLE('in0')}${SAMPLE('in1')}${SAMPLE('in2')}${SAMPLE('in3')}
@@ -643,7 +733,13 @@ ${MAIN} {
       const ops = lists.flatMap((l) => l.ops);
       await Promise.all([...new Set(ops.map((o) => o.code))].filter((c) => !this.pipes.has(c)).map(async (code) => {
         const module = this.device.createShaderModule({ code });
-        this.pipes.set(code, await this.device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } }));
+        try {
+          this.pipes.set(code, await this.device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } }));
+        } catch (e) {
+          // noyau fautif : ses lignes clés dans le message
+          const key = code.split('\n').filter((l) => /var<workgroup>|workgroup_size|struct P/.test(l)).join('\n');
+          throw new Error(`${e.message}\n--- noyau ---\n${key}`);
+        }
       }));
       for (const o of ops) {
         o.pipe = this.pipes.get(o.code);
@@ -673,7 +769,7 @@ ${MAIN} {
       this.device.queue.writeBuffer(buf, 0, data);
       return { buf, c, w, h, planes, half: false };
     }
-    free(...tensors) { if (!this.keep) for (const t of tensors) this.pool.push(t.buf); }
+    free(...tensors) { if (!this.keep) for (const t of tensors) if (!t.view) this.pool.push(t.buf); }
     uniform(vals, size = 64) {
       const b = this.device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.buffers.push(b);
@@ -769,7 +865,10 @@ ${MAIN} {
       const out = this.alloc(v.c, q.w, q.h, full ?? !v.half);
       const mh = q.half && k.half && v.half; // clés et valeurs gardées en f16 en mémoire de groupe : blocs deux fois plus longs
       // cœurs tensoriels quand le GPU les expose (hors navigateur : dawn.node + Vulkan) ; GMFSS_TENSOR = false : banc
-      if (mh && (q.planes * 4) % 16 === 0 && this.device.features.has('chromium-experimental-subgroup-matrix') && globalThis.GMFSS_TENSOR !== false) {
+      // mémoire de groupe du noyau sur matrices (voir attnMatWGSL) : à défaut, noyau classique
+      const KC = q.planes * 4, VC16 = Math.ceil((v.planes * 4) / 16) * 16;
+      const matBytes = Math.max(64 * KC, 32 * KC + 32 * VC16 + 2048) * 2 + 4 * 16 * 32 * 4;
+      if (mh && KC % 16 === 0 && matBytes <= this.maxWS && this.device.features.has('chromium-experimental-subgroup-matrix') && globalThis.GMFSS_TENSOR !== false) {
         const u = this.uniform([q.w, q.h, wx, wy, shift ? wx >> 1 : 0, shift ? wy >> 1 : 0, { f: 1 / Math.sqrt(q.planes * 4) }, 0], 32);
         this.add(attnMatWGSL({ KP: q.planes, VP: v.planes, dh: out.half }), [q.buf, k.buf, v.buf, out.buf, u], Math.ceil((wx * wy) / 64), splits * splits);
         this.ops[this.ops.length - 1].attn = `${q.w}x${q.h}/${splits}`;
@@ -835,6 +934,27 @@ ${MAIN} {
     shuffle(x) {
       const out = this.alloc(x.c / 4, x.w * 2, x.h * 2);
       this.add(shuffleWGSL(x.half), [x.buf, out.buf, this.uniform([x.w, x.h, 0, 0], 16)], Math.ceil(out.w / WG), Math.ceil(out.h / WG), out.planes);
+      return out;
+    }
+    // vue sur les plans p0…p0+n-1 d'un tenseur (sans copie ; ne pas la libérer)
+    view(t, p0, n) {
+      const bpp = t.w * t.h * (t.half ? 8 : 16);
+      return { buf: { buffer: t.buf.buffer || t.buf, offset: (t.buf.offset || 0) + p0 * bpp, size: n * bpp }, c: n * 4, w: t.w, h: t.h, planes: n, half: t.half, view: true };
+    }
+    up2(x, { gain = 1, dst = null, dOff = 0 } = {}) {
+      const out = dst || this.alloc(x.c, x.w * 2, x.h * 2, !x.half);
+      this.add(up2WGSL({ sh: x.half, dh: out.half }), [x.buf, out.buf, this.uniform([x.w, x.h, dOff, { f: gain }], 16)], Math.ceil((x.w * 2) / WG), Math.ceil((x.h * 2) / WG), x.planes);
+      return out;
+    }
+    corr(f0, f1, flow, dst, dOff) {
+      this.add(corrWGSL({ sh: f0.half, dh: dst.half, planes: f0.planes }), [f0.buf, f1.buf, flow.buf, dst.buf, this.uniform([f0.w, f0.h, dOff, 0], 16)], Math.ceil(f0.w / WG), Math.ceil(f0.h / WG));
+    }
+    refineOut(y, fin, fout, X, dOff) {
+      this.add(refineOutWGSL(X.half), [y.buf, fin.buf, fout.buf, X.buf, this.uniform([y.w, y.h, dOff, 0], 16)], Math.ceil(y.w / WG), Math.ceil(y.h / WG));
+    }
+    convex8(flow, mask) {
+      const out = this.alloc(2, flow.w * 8, flow.h * 8, true);
+      this.add(convex8WGSL(mask.half), [mask.buf, flow.buf, out.buf, this.uniform([flow.w, flow.h, 0, 0], 16)], Math.ceil(out.w / WG), Math.ceil(out.h / WG));
       return out;
     }
     // PositionEmbeddingSine de GMFlow, répétée dans chaque fenêtre (calculée une fois sur le processeur)

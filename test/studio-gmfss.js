@@ -22,7 +22,8 @@
       this.wbuf = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(this.wbuf, 0, data);
       this.layers = { ...manifest.layers };
-      this.layers['flow.backbone.trident_conv@2'] = { ...this.layers['flow.backbone.trident_conv'], stride: 2 };
+      this.neuflow = manifest.flow === 'neuflow'; // NeuFlow v2 à la place de GMFlow (tools/gmfss/export.py --neuflow)
+      if (!this.neuflow) this.layers['flow.backbone.trident_conv@2'] = { ...this.layers['flow.backbone.trident_conv'], stride: 2 };
       this.g = null;
     }
     destroy() { this.g?.destroy(); this.wbuf.destroy(); }
@@ -47,10 +48,12 @@
       // d'autre n'écrit). L'image B d'une paire étant l'image A de la suivante, une paire enchaînée ne recalcule que B.
       this.frame = g.record(() => this.#frame(this.src));
       const B = this.frame.out;
-      this.slots = [B.small, B.f4, B.f8, ...B.feat];
+      const keys = this.neuflow ? ['small', 's16', 's8', 'up'] : ['small', 'f4', 'f8'];
+      this.slots = [...keys.map((k) => B[k]), ...B.feat];
       const copy = (t) => ({ ...t, buf: g.buffer(t.buf.size) });
-      const A = { small: copy(B.small), f4: copy(B.f4), f8: copy(B.f8), feat: B.feat.map(copy) };
-      this.slotsA = [A.small, A.f4, A.f8, ...A.feat];
+      const A = { feat: B.feat.map(copy) };
+      for (const k of keys) A[k] = copy(B[k]);
+      this.slotsA = [...keys.map((k) => A[k]), ...A.feat];
       this.pair = g.record(() => this.#pair(A, B));
       this.synth = g.record(() => this.#synth(this.pair.out));
       this.out = this.synth.out;
@@ -209,9 +212,141 @@
       return out;
     }
 
+    // ---- NeuFlow v2 (github.com/neufieldrobotics/NeuFlow_v2) ----
+    #nfBlock(name, x) { // ConvBlock de backbone_v7 (BatchNorm fondues) : deux convolutions, LeakyReLU 0,1
+      const c = this.g.conv(name + '.conv1', x, { post: 'leaky' });
+      const out = this.g.conv(name + '.conv2', c, { post: 'leaky' });
+      this.g.free(c);
+      return out;
+    }
+    // encodeur d'une image (images 0..1) : caractéristiques 1/16 (+ position) et 1/8, et celles de l'agrandissement
+    #nfFrame(input) {
+      const g = this.g, { fw, fh } = this, P = 'flow.backbone.';
+      const p2 = g.resize(input, fw / 2, fh / 2), p4 = g.resize(p2, fw / 4, fh / 4), p8 = g.resize(p4, fw / 8, fh / 8);
+      const a = this.#nfBlock(P + 'block_8_1', p2), b = this.#nfBlock(P + 'block_8_2', p4);
+      const cat8 = g.concat([a, b]);
+      const s8 = this.#nfBlock(P + 'block_cat_8', cat8);
+      const c = this.#nfBlock(P + 'block_16_1', p8), d = this.#nfBlock(P + 'block_8_16', s8);
+      const cat16 = g.concat([c, d]);
+      const x16 = this.#nfBlock(P + 'block_cat_16', cat16);
+      const w16 = fw / 16, h16 = fh / 16;
+      if (!this.pos16) { // canaux 190-191 : (y - h/2, x - w/2) ; block_cat_16 en sort 190, les 2 derniers à zéro
+        const data = new Float32Array(48 * w16 * h16 * 4);
+        for (let y = 0; y < h16; y++) for (let x = 0; x < w16; x++) { const o = (47 * w16 * h16 + y * w16 + x) * 4; data[o + 2] = y - h16 / 2; data[o + 3] = x - w16 / 2; }
+        this.pos16 = g.constant(192, w16, h16, data);
+      }
+      const s16 = g.elt([x16, this.pos16]);
+      const up = this.#nfBlock('flow.conv_s8', input);
+      g.free(p2, p4, p8, a, b, cat8, c, d, cat16, x16);
+      return { s16, s8, up };
+    }
+    #nfLayer(i, source, target) {
+      const g = this.g, P = `flow.cross_attn_s16.layers.${i}`;
+      const q = g.conv(P + '.q_proj', source), k = g.conv(P + '.k_proj', target), v = g.conv(P + '.v_proj', target);
+      const m = g.attention(q, k, v);
+      const merged = g.conv(P + '.merge', m);
+      const msg = g.layerNorm(P + '.norm1', merged);
+      const cat = g.concat([source, msg]);
+      const h = g.conv(P + '.mlp.0', cat, { post: 'gelu' });
+      const o = g.conv(P + '.mlp.2', h);
+      const n = g.layerNorm(P + '.norm2', o);
+      const out = g.elt([source, n]);
+      g.free(q, k, v, m, merged, msg, cat, h, o, n);
+      return out;
+    }
+    // raffinement (Refine) : X = [corrélation 21 plans | contexte 16 | contexte d'itération 16 | (mouvement, 4)]
+    #refine(name, X, f0, f1, flow, iters) {
+      const g = this.g;
+      for (let it = 0; it < iters; it++) {
+        g.corr(f0, f1, flow, X, 0);
+        let x = this.#cblock(name + '.conv1.conv', X);
+        let y = this.#cblock(name + '.conv2.conv', x); g.free(x); x = y;
+        for (let l = 0; l < 5; l++) { y = this.#cblock(`${name}.conv_layers.${l}.conv`, x); g.free(x); x = y; }
+        const out = g.conv(name + '.conv3', x, { full: true });
+        const next = g.alloc(2, flow.w, flow.h, true);
+        g.refineOut(out, flow, next, X, 37);
+        g.free(x, out, flow);
+        flow = next;
+      }
+      return flow;
+    }
+    #cblock(name, x) { return this.g.conv(name, x, { post: 'leaky' }); }
+    #refineInput(ctx, flow) {
+      const g = this.g, X = g.alloc(216, flow.w, flow.h);
+      g.elt([ctx], { dst: X, dOff: 21 });
+      const key = `${flow.w}x${flow.h}`;
+      this.zeros = this.zeros || {};
+      this.zeros[key] = this.zeros[key] || g.constant(64, flow.w, flow.h, new Float32Array(16 * flow.w * flow.h * 4));
+      g.elt([this.zeros[key]], { dst: X, dOff: 37 });
+      g.elt([flow], { dst: X, dOff: 53, gain: [1, 1, 0, 0], bias: [0, 0, 4, 0] });
+      return X;
+    }
+    #neuflows(F0, F1) {
+      const g = this.g;
+      g.stage = 'mouvement 1/16';
+      let a = F0.s16, b = F1.s16;
+      for (let i = 0; i < 2; i++) {
+        const na = this.#nfLayer(i, a, b), nb = this.#nfLayer(i, b, a);
+        if (i) g.free(a, b);
+        a = na; b = nb;
+      }
+      const n0 = g.conv('flow.cross_attn_s16.norm', a), n1 = g.conv('flow.cross_attn_s16.norm', b);
+      g.free(a, b);
+      this.#tap('nf_attn_0', n0);
+      const w16 = n0.w, h16 = n0.h, xy = this.xy16 || (this.xy16 = g.coords(w16, h16));
+      // par image : contexte (ReLU), caractéristiques 1/8 fusionnées, contexte 1/8 (ne dépendent pas du sens)
+      const per = [[n0, F0], [n1, F1]].map(([n, F]) => {
+        const ctx16 = g.elt([g.view(n, 0, 16)], { act: 'relu' }), feat16 = g.view(n, 16, 32);
+        const cat = g.alloc(256, F.s8.w, F.s8.h);
+        g.elt([g.view(F.s8, 16, 32)], { dst: cat, dOff: 0 });
+        g.up2(feat16, { dst: cat, dOff: 32 });
+        const m = g.conv('flow.merge_s8.0', cat, { post: 'gelu' }), feat8 = g.conv('flow.merge_s8.2', m);
+        const ccat = g.alloc(128, F.s8.w, F.s8.h);
+        g.elt([g.view(F.s8, 0, 16)], { act: 'relu', dst: ccat, dOff: 0 });
+        g.up2(ctx16, { dst: ccat, dOff: 16 });
+        const cm = g.conv('flow.context_merge_s8.0', ccat, { post: 'gelu' }), ctx8 = g.conv('flow.context_merge_s8.2', cm);
+        g.free(cat, m, ccat, cm);
+        return { ctx16, feat16, feat8, ctx8, F };
+      });
+      const flows = [[0, 1], [1, 0]].map(([s, d]) => {
+        const S = per[s], D = per[d];
+        g.stage = 'mouvement 1/16';
+        const m = g.attention(S.feat16, D.feat16, xy, { full: true });
+        let flow = g.elt([m, xy], { k: [1, -1] });
+        g.free(m);
+        const X16 = this.#refineInput(S.ctx16, flow);
+        flow = this.#refine('flow.refine_s16', X16, S.feat16, D.feat16, flow, 1);
+        g.stage = 'mouvement 1/8';
+        const f8 = g.up2(flow, { gain: 2 });
+        g.free(flow, X16);
+        const X8 = this.#refineInput(S.ctx8, f8);
+        const fl = this.#refine('flow.refine_s8', X8, S.feat8, D.feat8, f8, 8);
+        g.stage = 'agrandissement';
+        const cat = g.concat([S.F.up, fl]);
+        const h1 = g.conv('flow.upsample_s8.conv1', cat, { post: 'relu' }), h2 = g.conv('flow.upsample_s8.conv2', h1, { post: 'relu' });
+        const mask = g.conv('flow.upsample_s8.conv3', h2);
+        const full = g.convex8(fl, mask);
+        g.free(X8, fl, cat, h1, h2, mask);
+        return full;
+      });
+      for (const p of per) g.free(p.ctx16, p.feat8, p.ctx8);
+      g.free(n0, n1);
+      return flows;
+    }
+
     // une image : demi-taille, encodeur de GMFlow, caractéristiques (rien ne dépend de l'autre image)
     #frame(img) {
       const g = this.g, w = this.W / 2, h = this.H / 2, { fw, fh } = this, reduced = fw !== w || fh !== h;
+      if (this.neuflow) {
+        g.stage = 'encodeur NeuFlow';
+        const small = g.resize(img, w, h);
+        const input = reduced ? g.resize(small, fw, fh) : small;
+        const net = this.#nfFrame(input);
+        if (reduced) g.free(input);
+        this.#tap('nf_s16', net.s16); this.#tap('nf_s8', net.s8);
+        g.stage = 'caractéristiques';
+        return { small, ...net, feat: this.#features(img) };
+      }
       g.stage = 'encodeur GMFlow';
       const small = g.resize(img, w, h);
       const input = reduced ? g.resize(small, fw, fh) : small;
@@ -224,9 +359,9 @@
     }
     #pair(...frames) {
       const g = this.g, w = this.W / 2, h = this.H / 2, { fw, fh } = this, reduced = fw !== w || fh !== h;
-      this.#tap('backbone_0_0', frames[0].f4); this.#tap('backbone_0_1', frames[0].f8);
+      if (!this.neuflow) { this.#tap('backbone_0_0', frames[0].f4); this.#tap('backbone_0_1', frames[0].f8); }
       frames.forEach((f, i) => f.feat.forEach((t, l) => this.#tap(`feat_${i}_${l}`, t)));
-      let flow = this.#flows(frames[0], frames[1]);
+      let flow = this.neuflow ? this.#neuflows(frames[0], frames[1]) : this.#flows(frames[0], frames[1]);
       g.stage = 'métrique';
       if (reduced) flow = flow.map((f) => { const up = g.resize(f, w, h, { factor: [w / fw, h / fh] }); g.free(f); return up; });
       this.#tap('flow01', flow[0]); this.#tap('flow10', flow[1]);

@@ -20,6 +20,7 @@ ap.add_argument('--drba', required=True)
 ap.add_argument('--pair', nargs=2)
 ap.add_argument('--fusion', help='checkpoint of train.py: export its light fusion instead of the original')
 ap.add_argument('--out', help='output folder (default tools/.cache/gmfss)')
+ap.add_argument('--neuflow', help='<NeuFlow_v2 dir>:<mixed|sintel|things>: NeuFlow v2 in place of GMFlow')
 args = ap.parse_args()
 sys.path.insert(0, os.path.abspath(args.drba))
 sys.path.insert(1, os.path.dirname(os.path.abspath(__file__)))
@@ -39,7 +40,38 @@ if args.fusion:
     model.fusionnet = SlimGridNet(ck['widths'])
     model.fusionnet.load_state_dict(ck['student'])
 model.eval()
-nets = {'flow': model.flownet, 'metric': model.metricnet, 'feat': model.feat_ext, 'fusion': model.fusionnet}
+if args.neuflow:
+    # NeuFlow v2 (github.com/neufieldrobotics/NeuFlow_v2) : BatchNorm fondues dans les convolutions qui les précèdent,
+    # celle d'après le transformeur devient une convolution 1 x 1 diagonale (flow.cross_attn_s16.norm).
+    nf_root, nf_name = args.neuflow.rsplit(':', 1)
+    sys.path.insert(0, os.path.abspath(nf_root))
+    from neuflow_glue import NeuFlow, fuse_conv_bn
+    from NeuFlow.backbone_v7 import ConvBlock as BBlock
+    nf = NeuFlow()
+    nf.load_state_dict(torch.load(os.path.join(nf_root, f'neuflow_{nf_name}.pth'), map_location='cpu', weights_only=True)['model'], strict=True)
+    nf.eval()
+    for m in nf.modules():
+        if type(m) is BBlock:
+            m.conv1, m.conv2 = fuse_conv_bn(m.conv1, m.norm1), fuse_conv_bn(m.conv2, m.norm2)
+            m.norm1 = m.norm2 = nn.Identity()
+    for seq in (nf.merge_s8, nf.context_merge_s8):
+        seq[2] = fuse_conv_bn(seq[2], seq[3]); seq[3] = nn.Identity()
+    bn = nf.cross_attn_s16.norm
+    s_ = bn.weight / torch.sqrt(bn.running_var + bn.eps)
+    diag = nn.Conv2d(bn.num_features, bn.num_features, 1)
+    diag.weight.copy_(torch.diag(s_)[:, :, None, None]); diag.bias.copy_(bn.bias - bn.running_mean * s_)
+    nf.cross_attn_s16.norm = diag
+
+    class NeuFlowFlow(nn.Module):
+        # flownet(a, b) de GMFSS (images 0..1) -> mouvement a -> b, comme le moteur (un sens à la fois, lot de 1)
+        def __init__(self, net):
+            super().__init__(); self.net = net; self.size = None
+        def forward(self, a, b):
+            if self.size != a.shape[-2:]:
+                self.net.init_bhwd(a.shape[0], a.shape[2], a.shape[3], a.device, amp=False); self.size = a.shape[-2:]
+            return self.net(a * 255, b * 255, iters_s16=1, iters_s8=8)[-1]
+    model.flownet = NeuFlowFlow(nf)
+nets = {'flow': model.flownet.net if args.neuflow else model.flownet, 'metric': model.metricnet, 'feat': model.feat_ext, 'fusion': model.fusionnet}
 
 chunks, layers, off = [], {}, 0
 def emit(a):
@@ -59,6 +91,13 @@ def conv(name, w, b, stride, pad):
     # have to copy whole planes.
     if name == 'flow.upsampler.0':          # (flow 2, feature 128) -> (feature 128, flow 2)
         w = torch.cat((w[:, 2:], w[:, :2]), 1)
+    if name in ('flow.refine_s16.conv1.conv', 'flow.refine_s8.conv1.conv'):
+        # (corr 81, context 64, iter 64, flow 2, radius 1) -> (corr 81 + 3 vides, context, iter, flow + radius + 1 vide)
+        wide = torch.zeros(w.shape[0], 216, *w.shape[2:])
+        wide[:, :81] = w[:, :81]; wide[:, 84:212] = w[:, 81:209]; wide[:, 212:215] = w[:, 209:212]
+        w = wide
+    if name == 'flow.upsample_s8.conv1':    # (flow 2, feature 128) -> (feature 128, flow 2)
+        w = torch.cat((w[:, 2:], w[:, :2]), 1)
     if name == 'fusion.residual_model_head0.1':   # (img 3, rife 3, img 3) -> three padded vec4
         wide = torch.zeros(w.shape[0], 12, *w.shape[2:])
         for n in range(3): wide[:, 4 * n:4 * n + 3] = w[:, 3 * n:3 * n + 3]
@@ -75,7 +114,7 @@ for prefix, net in nets.items():
         if isinstance(m, (nn.Conv2d, MultiScaleTridentConv)):
             stride = m.stride[0] if isinstance(m, nn.Conv2d) else 1
             pad = m.padding[0] if isinstance(m, nn.Conv2d) else 1
-            conv(name, m.weight, m.bias, stride, pad)
+            conv(name, m.weight, m.bias, stride, pad if isinstance(pad, int) else pad)
         elif isinstance(m, nn.Linear):
             conv(name, m.weight[:, :, None, None], m.bias, 1, 0)
         elif isinstance(m, nn.ConvTranspose2d):
@@ -93,7 +132,7 @@ for prefix, net in nets.items():
 
 data = np.concatenate(chunks)
 data.astype(np.float16).tofile(os.path.join(OUT, 'weights.bin'))
-json.dump({'model': 'GMFSS union (GMFlow + MetricNet + FeatureNet + GridNet)', 'dtype': 'f16', 'units': 'vec4',
+json.dump({'model': 'GMFSS union (' + ('NeuFlow v2' if args.neuflow else 'GMFlow') + ' + MetricNet + FeatureNet + GridNet)', 'flow': 'neuflow' if args.neuflow else 'gmflow', 'dtype': 'f16', 'units': 'vec4',
            'vec4': off, 'layers': layers}, open(os.path.join(OUT, 'weights.json'), 'w'), separators=(',', ':'))
 print(f'weights: {off * 8 / 1e6:.1f} MB (f16), {len(layers)} layers')
 if not args.pair: sys.exit(0)
@@ -124,13 +163,21 @@ def hook(name, keep):
             save(f'{name}_{n}' + (f'_{k}' if len(outs) > 1 else ''), o)
     return f
 fl = model.flownet
-fl.backbone.register_forward_hook(hook('backbone', 1))
-fl.transformer.register_forward_hook(hook('transformer', 2))
-for i, layer in enumerate(fl.transformer.layers):
-    layer.register_forward_hook(hook(f'block{i}', 2))
-fl.feature_flow_attn.register_forward_hook(hook('flowattn', 2))
-fl.upsampler.register_forward_hook(hook('upmask', 1))
-fl.register_forward_hook(hook('gmflow', 2))
+if args.neuflow:
+    fl.net.backbone.register_forward_hook(hook('nf_backbone', 1))
+    fl.net.cross_attn_s16.register_forward_hook(hook('nf_attn', 1))
+    fl.net.refine_s16.register_forward_hook(hook('nf_refine16', 1))
+    fl.net.refine_s8.register_forward_hook(hook('nf_refine8', 8))
+    fl.net.upsample_s8.register_forward_hook(hook('nf_up', 1))
+    fl.register_forward_hook(hook('nf_flow', 2))
+else:
+  fl.backbone.register_forward_hook(hook('backbone', 1))
+  fl.transformer.register_forward_hook(hook('transformer', 2))
+  for i, layer in enumerate(fl.transformer.layers):
+      layer.register_forward_hook(hook(f'block{i}', 2))
+  fl.feature_flow_attn.register_forward_hook(hook('flowattn', 2))
+  fl.upsampler.register_forward_hook(hook('upmask', 1))
+  fl.register_forward_hook(hook('gmflow', 2))
 model.metricnet.register_forward_hook(hook('metric', 1))
 model.feat_ext.register_forward_hook(hook('feat', 2))
 model.fusionnet.register_forward_hook(hook('fusion', 1))

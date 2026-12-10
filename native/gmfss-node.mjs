@@ -29,7 +29,7 @@ const want = ['shader-f16', 'subgroups', 'timestamp-query', 'chromium-experiment
 const L = adapter.limits;
 const device = await adapter.requestDevice({
   requiredFeatures: want,
-  requiredLimits: { maxStorageBufferBindingSize: L.maxStorageBufferBindingSize, maxBufferSize: L.maxBufferSize, maxComputeWorkgroupStorageSize: Math.min(L.maxComputeWorkgroupStorageSize, 32768) },
+  requiredLimits: { maxStorageBufferBindingSize: L.maxStorageBufferBindingSize, maxBufferSize: L.maxBufferSize, maxComputeWorkgroupStorageSize: L.maxComputeWorkgroupStorageSize },
 });
 let gpuErrors = 0;
 device.addEventListener?.('uncapturederror', (e) => { if (gpuErrors++ < 4) console.log('ERREUR GPU', e.error.message.slice(0, 1500)); });
@@ -38,7 +38,7 @@ console.log(`${backend}, fonctions : ${want.join(', ')}`);
 const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'weights.json'), 'utf8'));
 const wfile = fs.readFileSync(path.join(dir, 'weights.bin'));
 const weights = wfile.buffer.slice(wfile.byteOffset, wfile.byteOffset + wfile.byteLength);
-const REF = path.join(ROOT, 'tools', '.cache', 'gmfss');
+const REF = fs.existsSync(path.join(dir, 'ref.json')) ? dir : path.join(ROOT, 'tools', '.cache', 'gmfss');
 const ref = JSON.parse(fs.readFileSync(path.join(REF, 'ref.json'), 'utf8'));
 const f32 = (name) => { const b = fs.readFileSync(path.join(REF, 'ref', name + '.bin')); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
 
@@ -75,7 +75,8 @@ const timed = async (encode) => {
 
 async function build(tensor, W, H, keep) {
   globalThis.GMFSS_TENSOR = tensor;
-  const net = new UPS.Gmfss(device, weights, manifest, { half: true, keep });
+  const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
+  const net = new UPS.Gmfss(device, weights, manifest, { half: true, keep, ...(flowArea ? { flowArea } : {}) });
   net.setSize(W, H);
   await net.compile();
   return net;
@@ -134,11 +135,15 @@ if (size) {
     const T = net.g.taps;
     const label = tensor ? 'matrices' : 'classique';
     const report = [];
-    for (const [name, refName, channels] of [['transformer_0_0', 'transformer_0_0'], ['flowattn_0', 'flowattn_0', 2], ['transformer_1_0', 'transformer_1_0'], ['flow01', 'flow01', 2], ['out', 'out', 3]]) {
+    const checks = manifest.flow === 'neuflow'
+      ? [['nf_s16', 'nf_backbone_0_0', 192, 1], ['nf_s8', 'nf_backbone_0_1', 192, 1], ['nf_attn_0', 'nf_attn_0', 192, 0], ['flow01', 'flow01', 2], ['flow10', 'flow10', 2], ['out', 'out', 3]]
+      : [['transformer_0_0', 'transformer_0_0'], ['flowattn_0', 'flowattn_0', 2], ['transformer_1_0', 'transformer_1_0'], ['flow01', 'flow01', 2], ['out', 'out', 3]];
+    for (const [name, refName, channels, batch = 0] of checks) {
       const r = f32(refName), shape = ref.tensors[refName], C = channels ?? shape[1], n = shape[2] * shape[3];
       const o = await read(T[name]);
       let sum = 0, amp = 0;
-      for (let ch = 0; ch < C; ch++) for (let i = 0; i < n; i++) { sum += Math.abs(o[((ch >> 2) * n + i) * 4 + (ch & 3)] - r[ch * n + i]); amp += Math.abs(r[ch * n + i]); }
+      const base = batch * shape[1] * n;
+      for (let ch = 0; ch < C; ch++) for (let i = 0; i < n; i++) { sum += Math.abs(o[((ch >> 2) * n + i) * 4 + (ch & 3)] - r[base + ch * n + i]); amp += Math.abs(r[base + ch * n + i]); }
       report.push(`${name} ${(sum / amp).toExponential(2)}`);
       outs[label + name] = o;
       if (name === 'out' && opt('save', null)) fs.writeFileSync(opt('save'), Buffer.from(o.buffer));
