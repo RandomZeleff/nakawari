@@ -149,6 +149,27 @@ attentes + décodage/encodage ≈ 6 s. Le mouvement ne pèse plus que ≈ 11 % :
   l'image source si c'est une coupe, le décompte est relu sans attendre. Plus aucune relecture bloquante par paire ;
   sortie identique (601 images, pire écart 48 dB = bruit d'encodage). Gain à chronométrer quand la carte sera libre.
 
+**Fusion sélective, mesure préalable du 10/12** (`tools/gmfss/selective.py`, fusion slim4 + NeuFlow, tuiles de 64 px à
+1920 de large). Repli = mélange des deux images déplacées en pleine taille (splatting softmax des images source, trous
+comblés par RIFE). Indice = désaccord entre les deux images déplacées (lissé 8 px) ou trou, max par tuile, + une tuile
+de marge. Coupure franche entre tuiles (coutures non traitées).
+
+| | fusion partout | seuil 0,12 | seuil 0,18 |
+|---|---|---|---|
+| Banc : tuiles fusionnées / dB | 100 % / 21,145 | 68 % / **21,180** | 63 % / **21,189** |
+| Combats 384² (pires) | 100 % / 13,416 | 94 % / 13,410 | 92 % / 13,411 |
+| One Piece 1095 (68 paires, moyenne / médiane) | | 38 % / 21 % | 28 % / 10 % |
+| Demon Slayer 19 (27 paires) | | 9 % / 0 % | 7 % / 0 % |
+| JJK S2E17 (168 paires) | | 53 % / 52 % | 46 % / 46 % |
+
+Surprise : le mélange pleine taille bat la fusion sur les tuiles faciles (la fusion part d'images à demi-taille) :
+la composition gagne +0,04 dB sur le banc au lieu d'en perdre. Mélange seul partout : 20,72 dB (−0,42). Oracle (tuiles
+où le mélange s'écarte le plus de la fusion) : 30 % fusionnées → −0,06 dB, 50 % → −0,01 dB.
+Estimation (fusion ∝ part de tuiles × 1,2 de surcoût, + mélange pleine taille ≈ 2 ms) : image ajoutée 41 → ≈ 25 ms
+(One Piece), ≈ 29 ms (JJK), ≈ 14 ms (Demon Slayer), soit un rendu ≈ 1,4 à 2× plus rapide, sans réentraîner.
+Reste : coutures et scintillement à juger à l'œil (vidéo PyTorch), puis noyaux (convolutions qui sautent les tuiles
+inactives, zone active élargie selon le champ récepteur, plutôt que des tuiles empaquetées avec marges).
+
 **essai5, lancé le 10/12** : `train.py --neuflow <NeuFlow_v2>:sintel:8 --metric --init essai4/last.pt`, 20 000 pas,
 MetricNet apprise avec la fusion (le maître reste la fusion d'origine, sans gradient), mouvements NeuFlow. Départ :
 banc 21,149 dB (fusion d'origine sur NeuFlow 21,126), combats 13,416 dB. Suivi : `test/gmfss-suivi.html?run=essai5`
