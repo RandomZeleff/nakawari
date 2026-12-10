@@ -536,7 +536,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-  // poids chargés une fois par GPU (tools/.cache/nakawari-neuflow/, voir export.py)
+  // poids chargés une fois par GPU (tools/.cache/nakawari-essai5/, voir export.py)
   UPS.nakawariWeights = async function nakawariWeights(base) {
     const get = (f) => fetch(base + f).then((r) => (r.ok ? r : Promise.reject(new Error(`Nakawari : ${f} introuvable (${r.status})`))));
     const [manifest, weights] = await Promise.all([get('weights.json').then((r) => r.json()), get('weights.bin').then((r) => r.arrayBuffer())]);
@@ -545,7 +545,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
   class NakawariSynth {
     // gpu : UPS.getGPU() ; inW x inH : taille des images source ; format : celui des vues écrites par encodeMid
-    static async create(gpu, inW, inH, { base = '../tools/.cache/nakawari-neuflow/', format = 'rgba8unorm', flowArea, select = null } = {}) {
+    static async create(gpu, inW, inH, { base = '../tools/.cache/nakawari-essai5/', format = 'rgba8unorm', flowArea, select = null } = {}) {
       const [wt, rife] = await Promise.all([UPS.nakawariWeights(base), UPS.rifeWeights(gpu)]);
       if (!rife) throw new Error('réseau RIFE indisponible');
       const synth = new NakawariSynth(gpu, inW, inH, wt, rife, format, flowArea, select);

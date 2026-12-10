@@ -45,30 +45,36 @@ les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et le
   à côté de `dist/win32-x64/dawn.node` (sinon Dawn n'arrive pas à charger Vulkan, erreur 87), puis
   `node native/gemm.mjs <ce dossier>`.
 - Rendu : `tools/.cache/rife/` doit contenir `rife425_lite.json` et `.bin` (models/ de l'extension), puis
-  `node native/render.mjs <ce dossier> <vidéo> <sortie.mp4> [--from 12:00 --to 12:10] [--dir nakawari-neuflow] [--select 0.12]`.
+  `node native/render.mjs <ce dossier> <vidéo> <sortie.mp4> [--from 12:00 --to 12:10] [--dir nakawari-essai5] [--select 0.12]`.
 
 ```
 <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \
   --data tools/.cache/gmfss-train/data2,tools/.cache/gmfss-train/data3 --hard tools/.cache/gmfss-train/hard \
   --focus 1 --prune tools/.cache/gmfss-train/essai3/last.pt
-<DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/export.py --drba <DRBA> --fusion <run>/last.pt --out tools/.cache/gmfss-slim4
-node tools/nakawari/page.mjs "test/nakawari.html?half=1&dir=nakawari-neuflow&size=1920x1152&profile=1"
+<DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/export.py --drba <DRBA> --neuflow <NeuFlow_v2>:sintel --fusion <run>/last.pt --out tools/.cache/<export> --pair a.png b.png
+node tools/nakawari/page.mjs "test/nakawari.html?half=1&dir=nakawari-essai5&size=1920x1152&profile=1"
 ```
 
 La validation de `train.py` utilise les 63 triplets de `tools/.cache/studio-bench/` (banc de Kira Studio).
 
 ## Où on en est (RTX 4060, 1920×1152, f16)
 
-| Modèle | Banc (dB) | Écart sur les combats | Image ajoutée | Fusion | Paire |
+Modèle retenu : **essai5** (`tools/.cache/nakawari-essai5`, run `gmfss-train/essai5`, pas 14 000) : mouvement NeuFlow v2
+(8 itérations), MetricNet réapprise, fusion allégée 20/40/64 (7,8× moins de calcul que la fusion d'origine), fusion
+sélective au seuil 0,12 (`render.mjs --select 0.12`).
+
+| Modèle | Banc (dB) | Banc, sélective | Combats (dB) | Image ajoutée | Paire |
 |---|---|---|---|---|---|
-| GMFSS d'origine | 20,66 | – | 267 ms | – | ~290 ms |
-| slim3 (28/56/96) | 20,68 | 18,5 | 81 ms | 72 ms | 347 ms |
-| slim4 (20/40/64) | 20,66 | 21,2 | 53 ms | 42 ms | 347 ms |
+| GMFSS d'origine | 20,66 | – | – | 267 ms | ~290 ms |
+| RIFE 4.25 lite (Studio) | 19,15 | – | – | – | – |
+| slim3 (GMFlow, 28/56/96, Studio actuel) | 20,68 | – | – | 81 ms | 347 ms |
+| **essai5** (NeuFlow, 20/40/64) | 21,19 | **21,22** | 13,42 | 41 ms (fusion 32) | 75 ms (enchaînée) |
 
-Rendu réel de 10 s en 4K 60 i/s, slim3 → slim4 : One Piece 79,0 → 62,8 s ; Demon Slayer 63,5 → 51,4 s ;
-Jujutsu Kaisen 87,6 → 76,9 s. Aucune différence visible à l'œil.
+Fusion sélective : la fusion ne travaille que sur ~55 % des tuiles du banc (90 % sur les combats), pour un rendu
+réel 18 à 27 % plus court, à l'œil identique. Les combats plafonnent à ~13,4 dB quel que soit l'entraînement de la
+fusion : la limite y est le mouvement, et en partie l'anime lui-même (ROADMAP, essai6).
 
-Profil d'une paire : transformer de GMFlow 240 ms (dont ~160 ms d'attention), métrique 22 ms ; par image (en cache
-d'une paire à l'autre) 38 ms. En anime, il y a 6 à 7 images ajoutées par paire : la fusion domine le temps total.
+Essais écartés (journaux dans `tools/.cache/gmfss-train/journaux/`) : essai1-3 (largeurs, élagage), essai4 (GMFlow,
+remplacé par NeuFlow), essai6 (entraîné sur la composition sélective : aucun gain).
 
 Suite : [ROADMAP.md](ROADMAP.md).

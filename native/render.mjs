@@ -1,7 +1,7 @@
 // Moteur de rendu labo : une vidéo → la même vidéo à 60 i/s, images ajoutées par Nakawari,
 // hors navigateur avec dawn.node (Vulkan, cœurs tensoriels). Pas d'agrandissement : taille de sortie = taille source.
 //   node native/render.mjs <dossier de webgpu> <vidéo> <sortie.mp4> [--from 12:00] [--to 12:10] [--fps 60]
-//        [--dir nakawari-neuflow] [--select 0.12] [--backend vulkan|d3d12] [--tensor 0|1] [--codec hevc_nvenc] [--cq 18]
+//        [--dir nakawari-essai5] [--select 0.12] [--backend vulkan|d3d12] [--tensor 0|1] [--codec hevc_nvenc] [--cq 18]
 //
 // Même pilotage que le Studio (test/studio.js, StudioSmooth.ingest) : suivi des images clés, des dessins tenus et des
 // changements de plan par RifeInterp (engine/rife.js + engine/interp.js, copiés de l'extension), image ajoutée par
@@ -86,7 +86,7 @@ const DBG = process.env.DBG ? [] : null;
 if (DBG) { const r = fi.timeline.resolve.bind(fi.timeline); fi.timeline.resolve = (e, dup) => { DBG.push([e.t.toFixed(3), e.changed?.toFixed(4), dup]); return r(e, dup); }; }
 if (!(await fi.ready)) throw new Error('RIFE : poids introuvables (tools/.cache/rife)');
 const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
-const nakawari = await UPS.NakawariSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'nakawari-neuflow')) + '/', flowArea,
+const nakawari = await UPS.NakawariSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'nakawari-essai5')) + '/', flowArea,
   select: opt('select', null) != null ? Number(opt('select')) : null }); // --select 0.12 : fusion sélective
 
 // ---------------------------------------------------------------- ffmpeg

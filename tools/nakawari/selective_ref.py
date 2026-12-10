@@ -3,7 +3,7 @@
 #   sel_score : score des tuiles de 64 px ; sel_blend : mélange seul (aucune tuile fusionnée) ;
 #   sel_out : image composée au seuil donné (fusion complète de l'export sur les tuiles choisies).
 #
-#   <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/selective_ref.py tools/.cache/nakawari-neuflow [--threshold 0.12]
+#   <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/selective_ref.py tools/.cache/nakawari-essai5 [--threshold 0.12]
 import os, sys, json, argparse
 sys.dont_write_bytecode = True
 import numpy as np, torch, torch.nn.functional as F

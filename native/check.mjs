@@ -1,5 +1,5 @@
 // Le moteur Nakawari (engine/nakawari*.js) hors navigateur, avec dawn.node.
-//   node native/check.mjs <dossier de webgpu> [--backend vulkan|d3d12] [--dir nakawari-neuflow] [--size 1920x1152]
+//   node native/check.mjs <dossier de webgpu> [--backend vulkan|d3d12] [--dir nakawari-essai5] [--size 1920x1152]
 //                              [--tensor 0|1|both] [--profile]
 // Sans --size : exactitude à 512×384 contre les tenseurs PyTorch de tools/.cache/<dir>/ref (et, avec --tensor both,
 // attention classique contre attention sur matrices de sous-groupe). Avec --size : chrono paire / image ajoutée.
@@ -13,7 +13,7 @@ const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf('--' + name); return i < 0 ? def : args[i + 1]; };
 const deps = args[0];
 const backend = opt('backend', 'vulkan');
-const dir = path.join(ROOT, 'tools', '.cache', opt('dir', 'nakawari-neuflow'));
+const dir = path.join(ROOT, 'tools', '.cache', opt('dir', 'nakawari-essai5'));
 const size = opt('size', null);
 const tensorMode = opt('tensor', 'both');
 const profile = args.includes('--profile');

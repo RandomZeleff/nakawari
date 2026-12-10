@@ -8,7 +8,7 @@
 <script type="module">
 const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
 const q = new URLSearchParams(location.search);
-const DIR = `../tools/.cache/${q.get('dir') || 'nakawari-neuflow'}/`;
+const DIR = `../tools/.cache/${q.get('dir') || 'nakawari-essai5'}/`;
 const bin = async (f) => (await fetch(DIR + f)).arrayBuffer();
 
 async function main() {
