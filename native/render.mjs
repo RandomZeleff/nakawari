@@ -148,18 +148,54 @@ async function emit(tex) {
   inflight.push({ buf, done: buf.mapAsync(GPUMapMode.READ) });
 }
 
-// ---------------------------------------------------------------- pilotage (StudioSmooth.ingest)
-async function isCut(a, b) {
-  const rb = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-  const enc = device.createCommandEncoder();
-  fi._encodeCut(enc, a, b);
-  enc.copyBufferToBuffer(fi.cutO, 0, rb, 0, 16);
-  device.queue.submit([enc.finish()]);
-  await rb.mapAsync(GPUMapMode.READ);
-  const cut = new Float32Array(rb.getMappedRange())[0] > 0.5;
-  rb.destroy();
-  return cut;
+// ---------------------------------------------------------------- coupes, décidées sur le GPU
+// Attendre la décision de coupe sur le processeur arrêtait la file à chaque paire (dawn.node rend les lectures tard).
+// La paire est donc toujours calculée ; après chaque image ajoutée, une passe recopie l'image source la plus proche
+// par-dessus si la paire est une coupe. Le décompte des coupes est relu sans attendre.
+const cutBuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+const cutT = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+const cutPipe = device.createRenderPipeline({
+  layout: 'auto',
+  vertex: { module: device.createShaderModule({ code: `@vertex fn main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)); return vec4f(p * 2.0 - 1.0, 0.0, 1.0); }` }), entryPoint: 'main' },
+  fragment: { module: device.createShaderModule({ code: `
+    @group(0) @binding(0) var a: texture_2d<f32>;
+    @group(0) @binding(1) var b: texture_2d<f32>;
+    @group(0) @binding(2) var<storage, read> cut: array<f32>;
+    @group(0) @binding(3) var<uniform> t: vec4f;
+    @fragment fn main(@builtin(position) q: vec4f) -> @location(0) vec4f {
+      if (cut[0] <= 0.5) { discard; }
+      let p = vec2i(q.xy);
+      return select(textureLoad(b, p, 0), textureLoad(a, p, 0), t.x < 0.5);
+    }` }), entryPoint: 'main', targets: [{ format: 'rgba8unorm' }] },
+  primitive: { topology: 'triangle-list' },
+});
+const cutGroups = new Map();
+function cutGroup(a, b) {
+  const key = a * RING + b;
+  if (!cutGroups.has(key)) cutGroups.set(key, device.createBindGroup({ layout: cutPipe.getBindGroupLayout(0), entries: [
+    { binding: 0, resource: rawViews[a] }, { binding: 1, resource: rawViews[b] },
+    { binding: 2, resource: { buffer: cutBuf } }, { binding: 3, resource: { buffer: cutT } }] }));
+  return cutGroups.get(key);
 }
+const cutReads = [], allPairs = [];
+function encodeCut(enc, a, b) {
+  fi._encodeCut(enc, a, b);
+  enc.copyBufferToBuffer(fi.cutO, 0, cutBuf, 0, 16);
+  const rb = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
+  enc.copyBufferToBuffer(fi.cutO, 0, rb, 0, 16);
+  return rb;
+}
+function encodeCutFix(enc, a, b, t) {
+  device.queue.writeBuffer(cutT, 0, new Float32Array([t, 0, 0, 0]));
+  const pass = enc.beginRenderPass({ colorAttachments: [{ view: outView, loadOp: 'load', storeOp: 'store' }] });
+  pass.setPipeline(cutPipe);
+  pass.setBindGroup(0, cutGroup(a, b));
+  pass.draw(3);
+  pass.end();
+}
+
+// ---------------------------------------------------------------- pilotage (StudioSmooth.ingest)
 function freeSlot() {
   const used = new Set();
   const add = (en) => en && en.tag != null && !en.dropped && used.add(en.tag);
@@ -201,25 +237,25 @@ for (let i = 0; ; i++) {
     let tex = null;
     if (between) {
       if (!pair || pair.a !== sel.a || pair.b !== sel.b) {
-        const cut = await isCut(sel.a, sel.b);
-        pair = { a: sel.a, b: sel.b, cut };
-        if (cut) stats.cuts++;
-        else {
-          const chain = lastB === sel.a;
-          stats.pairs++; if (chain) stats.chained++;
-          enc = device.createCommandEncoder();
-          gmfss.encodePair(enc, rawViews[sel.a.tag], rawViews[sel.b.tag], chain);
-          device.queue.submit([enc.finish()]);
-          lastB = sel.b;
-        }
-      }
-      if (!pair.cut) {
+        pair = { a: sel.a, b: sel.b, mids: 0, cut: false };
+        const P = pair;
+        const chain = lastB === sel.a;
+        stats.pairs++; if (chain) stats.chained++;
+        P.chain = chain;
+        allPairs.push(P);
         enc = device.createCommandEncoder();
-        gmfss.encodeMid(enc, sel.t, outView);
+        const rb = encodeCut(enc, sel.a, sel.b);
+        gmfss.encodePair(enc, rawViews[sel.a.tag], rawViews[sel.b.tag], chain);
         device.queue.submit([enc.finish()]);
-        stats.mids++;
-        tex = outTex;
-      } else tex = raw[(sel.t < 0.5 ? sel.a : sel.b).tag];
+        cutReads.push(rb.mapAsync(GPUMapMode.READ).then(() => { P.cut = new Float32Array(rb.getMappedRange())[0] > 0.5; if (P.cut) { stats.cuts++; stats.chained -= P.chain ? 1 : 0; } rb.destroy(); }));
+        lastB = sel.b;
+      }
+      enc = device.createCommandEncoder();
+      gmfss.encodeMid(enc, sel.t, outView);
+      encodeCutFix(enc, sel.a.tag, sel.b.tag, sel.t);
+      device.queue.submit([enc.finish()]);
+      stats.mids++; pair.mids++;
+      tex = outTex;
     } else tex = raw[(sel.hold || sel.a === sel.b || sel.t < 1 ? sel.a : sel.b).tag];
     await emit(tex);
     stats.out++;
@@ -231,11 +267,13 @@ for (let i = 0; ; i++) {
   }
 }
 while (inflight.length) await flushOne();
+await Promise.all(cutReads);
+stats.cutMids = allPairs.reduce((n, p) => n + (p.cut ? p.mids : 0), 0);
 encp.stdin.end();
 await encDone;
 const total = (performance.now() - t00) / 1000;
-console.log(`Terminé en ${total.toFixed(1)} s : ${stats.frames} images source → ${written} images (${stats.mids} ajoutées par Nakawari, ` +
-  `${stats.pairs} paires dont ${stats.chained} enchaînées, ${stats.cuts} coupes, ${stats.resets} remises à zéro) → ${output}`);
+console.log(`Terminé en ${total.toFixed(1)} s : ${stats.frames} images source → ${written} images (${stats.mids - stats.cutMids} ajoutées par Nakawari, ` +
+  `${stats.pairs - stats.cuts} paires dont ${stats.chained} enchaînées, ${stats.cuts} coupes, ${stats.resets} remises à zéro) → ${output}`);
 if (DBG) { console.log('seuil', fi.hold.maxFrac, 'clés', DBG.filter((d) => !d[2]).length, '/', DBG.length); console.log(DBG.slice(0, 40).map((d) => d.join(' ')).join(String.fromCharCode(10))); }
 if (gpuErrors) console.log(`${gpuErrors} erreur(s) GPU`);
 process.exit(0);

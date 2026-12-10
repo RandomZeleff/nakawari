@@ -48,9 +48,9 @@ class NeuFlowPair:
             out, self.back = self.back, None
             return out
         n, _, h, w = a.shape
-        if self.size != (h, w):
+        if self.size != (n, h, w):
             self.net.init_bhwd(2 * n, h, w, CUDA, amp=True)
-            self.size = (h, w)
+            self.size = (n, h, w)
         x0 = torch.cat([a, b]).half() * 255
         x1 = torch.cat([b, a]).half() * 255
         with torch.autocast('cuda', enabled=False):  # modèle déjà en f16 (comme infer.py)

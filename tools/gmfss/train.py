@@ -21,6 +21,8 @@ ap.add_argument('--hard', help='folder of held-out large-motion samples (triplet
 ap.add_argument('--init', help='checkpoint of an earlier run to start from (same widths)')
 ap.add_argument('--prune', help='checkpoint of a wider run: start from its strongest channels instead of the original')
 ap.add_argument('--focus', type=float, default=0.0, help='extra loss weight where things move or the student is far off')
+ap.add_argument('--neuflow', help='<NeuFlow_v2 dir>:<mixed|sintel|things>:<iters>: NeuFlow v2 motion instead of GMFlow')
+ap.add_argument('--metric', action='store_true', help='train MetricNet too (with the fusion)')
 args = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.abspath(args.drba)]
@@ -29,6 +31,10 @@ from PIL import Image
 import models.model_gmfss_union.GMFSS as G
 from models.rife_426_heavy.IFNet_HDv3 import IFNet
 from student import slim_from, macs, SlimGridNet, FULL
+if args.neuflow:
+    nf_root, nf_name, nf_iters = args.neuflow.rsplit(':', 2)
+    sys.path.insert(0, os.path.abspath(nf_root))
+    from neuflow_glue import load_neuflow, NeuFlowPair
 torch.set_grad_enabled(True)   # the DRBA softsplat module switches it off on import
 
 DATA = os.path.join(HERE, '..', '.cache', 'gmfss-train')
@@ -77,6 +83,11 @@ model.device(CUDA)
 teacher = model.fusionnet.requires_grad_(False)
 for net in (model.flownet, model.metricnet, model.feat_ext):
     net.requires_grad_(False)
+if args.neuflow:
+    model.flownet = NeuFlowPair(load_neuflow(nf_root, nf_name).requires_grad_(False), int(nf_iters))
+metric = model.metricnet
+if args.metric:
+    metric.requires_grad_(True)
 rife = IFNet().to(CUDA).eval().requires_grad_(False)
 sd = torch.load(os.path.join(args.drba, 'weights', 'train_log_gmfss_union', 'rife.pkl'), map_location='cpu')
 rife.load_state_dict({k.replace('module.', ''): v for k, v in sd.items()}, strict=False)
@@ -97,21 +108,30 @@ grabbed = []
 
 def grab(*inputs):
     grabbed[:] = inputs
-    return teacher(*inputs)
+    with torch.no_grad():   # the original fusion is a fixed reference (its inputs may carry MetricNet's gradient)
+        return teacher(*[x.detach() for x in inputs])
 
 
 model.fusionnet = grab
 
 
-@torch.no_grad()
-def prepare(a, b, t):
-    """Fusion inputs and teacher output for frames a, b (B,3,H,W in 0..1) at time t."""
-    with torch.autocast('cuda'):
-        reuse = model.reuse(a, b, 1.0)
+def prepare(a, b, t, grad=False):
+    """Fusion inputs and teacher output for frames a, b (B,3,H,W in 0..1) at time t. grad: keep MetricNet's gradient."""
+    with torch.set_grad_enabled(grad and args.metric), torch.autocast('cuda'):
+        with torch.no_grad():
+            reuse = list(model.reuse(a, b, 1.0)) if not (grad and args.metric) else None
+        if reuse is None:   # flows and features without gradient, MetricNet with it
+            with torch.no_grad():
+                fl = model.flownet
+                h0, h1 = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
+                f01, f10 = fl(h0, h1), fl(h1, h0)
+                fe0, fe1 = model.feat_ext(a), model.feat_ext(b)
+            m0, m1 = metric(h0, h1, f01, f10)
+            reuse = [f01, f10, m0, m1, fe0, fe1]
         half = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
         mid = rife(torch.cat(half, 1), timestep=t, scale_list=[16, 8, 4, 2, 1])[0]
         out = model.inference(a, b, reuse, timestep0=t, timestep1=1 - t, rife=mid)
-    return [x.float() for x in grabbed], out.float()
+    return [x.float() for x in grabbed], out.float().detach()
 
 
 # ---- samples ----
@@ -246,13 +266,16 @@ def focus(out, ref, a, b):
         return 1 + args.focus * ((moving * 4).clamp(0, 1) + (wrong * 15).clamp(0, 2))
 
 
-opt = torch.optim.AdamW(student.parameters(), lr=args.lr, betas=(0.9, 0.99), weight_decay=0)
+params = list(student.parameters()) + (list(metric.parameters()) if args.metric else [])
+opt = torch.optim.AdamW(params, lr=args.lr, betas=(0.9, 0.99), weight_decay=0)
 scaler = torch.amp.GradScaler('cuda')
 start = 0
 last = os.path.join(RUN, 'last.pt')
 if os.path.exists(last):
     ck = torch.load(last)
     student.load_state_dict(ck['student'])
+    if 'metric' in ck:
+        metric.load_state_dict(ck['metric'])
     opt.load_state_dict(ck['opt'])
     start = ck['it']
     log(f'resume at {start}')
@@ -270,7 +293,7 @@ for it in range(start + 1, args.iters + 1):
         g['lr'] = lr
     x, t, sup = batches.get()
     x = x.to(CUDA, non_blocking=True).permute(0, 1, 4, 2, 3).float() / 255
-    inputs, tout = prepare(x[:, 0], x[:, 2], t)
+    inputs, tout = prepare(x[:, 0], x[:, 2], t, grad=True)
     with torch.autocast('cuda'):
         out = student(*inputs)
     weight = focus(out.float().detach(), tout, x[:, 0], x[:, 2]) if args.focus else None
@@ -287,7 +310,7 @@ for it in range(start + 1, args.iters + 1):
     opt.zero_grad(set_to_none=True)
     scaler.scale(loss).backward()
     scaler.unscale_(opt)
-    torch.nn.utils.clip_grad_norm_(student.parameters(), 1.0)
+    torch.nn.utils.clip_grad_norm_(params, 1.0)
     scaler.step(opt)
     scaler.update()
     acc += loss.item()
@@ -295,7 +318,8 @@ for it in range(start + 1, args.iters + 1):
         log(f'it {it}: loss {acc / 100:.4f}, {100 / (time.time() - t0):.2f} it/s')
         t0, acc = time.time(), 0.0
     if it % args.every == 0 or it == args.iters:
-        torch.save({'student': student.state_dict(), 'opt': opt.state_dict(), 'it': it, 'widths': widths}, last)
+        torch.save({'student': student.state_dict(), 'opt': opt.state_dict(), 'it': it, 'widths': widths,
+                    **({'metric': metric.state_dict()} if args.metric else {}), 'neuflow': args.neuflow}, last)
         report(it)
         t0 = time.time()
 log('done')

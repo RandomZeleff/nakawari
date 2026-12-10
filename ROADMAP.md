@@ -138,8 +138,22 @@ Rendus 10 s, 1080p → 60 i/s (`native/render.mjs --dir gmfss-neuflow`) :
 | JJK S2E17 | 72,9 s | 52,5 s | **32,7 s (−55 %)** |
 
 Comparaisons à l'œil : `tools/.cache/studio-compare/{jjk17,ds19}-gmflow-neuflow-ralenti.mp4` (côte à côte, demi-vitesse).
-Suites : corrélation plus rapide (1/8 = 22,5 ms, 8 passes × 2 sens), essayer 4-6 passes, mouvement 960×576 si la
-qualité le justifie, réapprendre MetricNet + fusion sur NeuFlow.
+Suites : essayer 4-6 passes, mouvement 960×576 si la qualité le justifie.
+
+**Où passe le temps maintenant** (One Piece, 34,9 s) : images ajoutées ≈ 23 s (557 × 41 ms, fusion 32 ms), paires ≈ 6 s,
+attentes + décodage/encodage ≈ 6 s. Le mouvement ne pèse plus que ≈ 11 % : le levier suivant est la fusion.
+- Corrélation : 1,9 ms sur 34 (profil, étape « corrélation ») : rien à gagner. Le 1/8 coûte par ses 16 raffinements de
+  8 petites convolutions sur 80×48 (grille trop petite pour remplir la carte). Piste notée, pas faite : passer les deux sens
+  dans le même lancement (dimension z du noyau), ≈ 4 % du rendu au mieux.
+- Coupes décidées sur le GPU dans `native/render.mjs` (fait le 10/12) : la paire est toujours calculée, une passe recopie
+  l'image source si c'est une coupe, le décompte est relu sans attendre. Plus aucune relecture bloquante par paire ;
+  sortie identique (601 images, pire écart 48 dB = bruit d'encodage). Gain à chronométrer quand la carte sera libre.
+
+**essai5, lancé le 10/12** : `train.py --neuflow <NeuFlow_v2>:sintel:8 --metric --init essai4/last.pt`, 20 000 pas,
+MetricNet apprise avec la fusion (le maître reste la fusion d'origine, sans gradient), mouvements NeuFlow. Départ :
+banc 21,149 dB (fusion d'origine sur NeuFlow 21,126), combats 13,416 dB. Suivi : `test/gmfss-suivi.html?run=essai5`
+(repère « fusion d'origine, même mouvement » lu dans le journal). Export : `export.py --fusion essai5/last.pt` reprend
+la MetricNet apprise (clé `metric`). Ensuite : fusion sélective (B.5, M2M-SSR / UGSP), réentraînement court.
 
 1. [ ] **Mouvement : NeuFlow v2** (2024) : >20 i/s en 512×384 sur Jetson Orin Nano, 10 à 70× plus rapide que l'état de
    l'art à précision proche (chiffres des auteurs). L'entraîner sur l'anime, appris de GMFlow et d'AnimeRun.

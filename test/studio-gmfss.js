@@ -258,7 +258,8 @@
     #refine(name, X, f0, f1, flow, iters) {
       const g = this.g;
       for (let it = 0; it < iters; it++) {
-        g.corr(f0, f1, flow, X, 0);
+        const stage = g.stage;
+        g.stage = 'corrélation'; g.corr(f0, f1, flow, X, 0); g.stage = stage;
         let x = this.#cblock(name + '.conv1.conv', X);
         let y = this.#cblock(name + '.conv2.conv', x); g.free(x); x = y;
         for (let l = 0; l < 5; l++) { y = this.#cblock(`${name}.conv_layers.${l}.conv`, x); g.free(x); x = y; }

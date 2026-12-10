@@ -39,6 +39,8 @@ if args.fusion:
     ck = torch.load(args.fusion, map_location='cpu')
     model.fusionnet = SlimGridNet(ck['widths'])
     model.fusionnet.load_state_dict(ck['student'])
+    if 'metric' in ck:   # MetricNet réentraînée avec la fusion (train.py --metric)
+        model.metricnet.load_state_dict(ck['metric'])
 model.eval()
 if args.neuflow:
     # NeuFlow v2 (github.com/neufieldrobotics/NeuFlow_v2) : BatchNorm fondues dans les convolutions qui les précèdent,
