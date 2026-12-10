@@ -32,10 +32,13 @@ fn inZone(x0: u32, x1: u32, y0: u32, y1: u32) -> u32 {
 `
     : '  let zon = true; let zk = 1.;\n');
 
-  function convWGSL({ cin4, k, S, pad, pre, post, PX, G, CB, wh, sh, dh, zone = null }) {
+  // rows : variante pour les grands noyaux (patchs 8×8 de NeuFlow) dont la tuile d'entrée dépasse la mémoire de groupe
+  // (16 Ko par défaut dans le navigateur) : une rangée du noyau (ky) à la fois, mêmes calculs dans le même ordre.
+  function convWGSL({ cin4, k, S, pad, pre, post, PX, G, CB, wh, sh, dh, zone = null, rows = false }) {
     const en = wh || sh || dh ? 'enable f16;' : '';
     const W = vt(wh), M = wh ? 'mat4x4h' : 'mat4x4f', T = wh ? 'f16' : 'f32';
-    const TX = WG * PX, TXI = (TX - 1) * S + k, TYI = (WG - 1) * S + k, NIN = (PX - 1) * S + k, TS = TXI * TYI, WS = G * k * k * 4;
+    const TX = WG * PX, TXI = (TX - 1) * S + k, TYI = rows ? WG : (WG - 1) * S + k, NIN = (PX - 1) * S + k, TS = TXI * TYI;
+    const WS = G * (rows ? k : k * k) * 4;
     let s = `${en}
 struct P { inW: u32, inH: u32, outW: u32, outH: u32, wOff: u32, bOff: u32, pre: f32, _p: u32 };
 @group(0) @binding(0) var<storage, read> src: array<${vt(sh)}>;
@@ -53,7 +56,35 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_inde
   _ = p.pre;
 ${zoneTest(zone, 'li', 'tx0', `tx0 + ${TX - 1}u`, 'ty0', `ty0 + ${WG - 1}u`)}`;
     for (let g = 0; g < G; g++) for (let n = 0; n < PX; n++) s += `  var a${g}_${n} = wt[p.bOff + g0 + ${g}u];\n`;
-    s += `  if (zon) { for (var c0 = 0u; c0 < ${cin4}u; c0 += ${CB}u) {
+    if (rows) s += `  if (zon) { for (var c0 = 0u; c0 < ${cin4}u; c0 += ${CB}u) {\n`;
+    if (rows) for (let ky = 0; ky < k; ky++) {
+      s += `    for (var i = li; i < ${TS * CB}u; i += ${WG * WG}u) {
+      let cb = i / ${TS}u; let kk = i % ${TS}u;
+      let iy = iy0 + i32((kk / ${TXI}u) * ${S}u + ${ky}u); let ix = ix0 + i32(kk % ${TXI}u);
+      var v = ${W}(0.);
+      if (iy >= 0 && ix >= 0 && iy < i32(p.inH) && ix < i32(p.inW)) { v = ${W}(src[(c0 + cb) * plane + u32(iy) * p.inW + u32(ix)]); }
+      ${pre ? `v = max(v, ${W}(0.)) + ${T}(p.pre) * min(v, ${W}(0.));` : ''}
+      tile[i] = v;
+    }
+    for (var i = li; i < ${WS * CB}u; i += ${WG * WG}u) {
+      let cb = i / ${WS}u; let r = i % ${WS}u; let g = r / ${k * 4}u; let rr = r % ${k * 4}u;
+      ws[i] = wt[p.wOff + (((g0 + g) * ${k * k}u + ${ky * k}u + rr / 4u) * ${cin4}u + c0 + cb) * 4u + (rr % 4u)];
+    }
+    workgroupBarrier();
+    for (var cb = 0u; cb < ${CB}u; cb++) {
+      let rb = cb * ${TS}u + lid.y * ${TXI}u + lid.x * ${PX * S}u; let wb = cb * ${WS}u;
+`;
+      for (let n = 0; n < NIN; n++) s += `      let v${n} = tile[rb + ${n}u];\n`;
+      for (let kx = 0; kx < k; kx++) for (let g = 0; g < G; g++) {
+        const wi = (g * k + kx) * 4;
+        s += `      { let m = ${M}(ws[wb + ${wi}u], ws[wb + ${wi + 1}u], ws[wb + ${wi + 2}u], ws[wb + ${wi + 3}u]);\n`;
+        for (let n = 0; n < PX; n++) s += `        a${g}_${n} += m * v${n * S + kx};\n`;
+        s += `      }\n`;
+      }
+      s += `    }\n    workgroupBarrier();\n`;
+    }
+    if (rows) s += `  } }\n`;
+    else s += `  if (zon) { for (var c0 = 0u; c0 < ${cin4}u; c0 += ${CB}u) {
     for (var i = li; i < ${TS * CB}u; i += ${WG * WG}u) {
       let cb = i / ${TS}u; let kk = i % ${TS}u;
       let iy = iy0 + i32(kk / ${TXI}u); let ix = ix0 + i32(kk % ${TXI}u);
@@ -70,7 +101,7 @@ ${zoneTest(zone, 'li', 'tx0', `tx0 + ${TX - 1}u`, 'ty0', `ty0 + ${WG - 1}u`)}`;
     for (var cb = 0u; cb < ${CB}u; cb++) {
       let tb = cb * ${TS}u + lid.x * ${PX * S}u; let wb = cb * ${WS}u;
 `;
-    for (let ky = 0; ky < k; ky++) {
+    if (!rows) for (let ky = 0; ky < k; ky++) {
       s += `      {\n        let rb = tb + (lid.y * ${S}u + ${ky}u) * ${TXI}u;\n`;
       for (let n = 0; n < NIN; n++) s += `        let v${n} = tile[rb + ${n}u];\n`;
       for (let kx = 0; kx < k; kx++) for (let g = 0; g < G; g++) {
@@ -81,7 +112,8 @@ ${zoneTest(zone, 'li', 'tx0', `tx0 + ${TX - 1}u`, 'ty0', `ty0 + ${WG - 1}u`)}`;
       }
       s += `      }\n`;
     }
-    s += `    }\n    workgroupBarrier();\n  } }\n  if (oy >= p.outH) { return; }\n  let oPlane = p.outW * p.outH;\n`;
+    if (!rows) s += `    }\n    workgroupBarrier();\n  } }\n`;
+    s += `  if (oy >= p.outH) { return; }\n  let oPlane = p.outW * p.outH;\n`;
     for (let g = 0; g < G; g++) for (let n = 0; n < PX; n++) {
       s += `  if (ox0 + ${n}u < p.outW) { var r = vec4f(a${g}_${n}) * zk;`;
       if (post === 'relu') s += ' r = max(r, vec4f(0.));';
@@ -919,8 +951,11 @@ ${MAIN} {
       const fit = () => { while (CB > 1 && (cin4 % CB || need() > this.maxWS)) CB--; };
       fit();
       while (need() > this.maxWS && (PX > 1 || G > 1)) { if (G > 1) G >>= 1; else PX >>= 1; }
+      // trop grand même réduit (ou NAKAWARI_ROWS, pour le vérifier) : une rangée du noyau à la fois
+      const rows = need() > this.maxWS || (globalThis.NAKAWARI_ROWS === true && k > 3);
+      if (rows) { PX = 1; G = 1; CB = 1; }
       const zone = this.zoneOf(outW);
-      const code = convWGSL({ cin4, k, S, pad, pre: pre !== null, post, PX, G, CB, wh: this.half, sh: x.half, dh: out.half, zone });
+      const code = convWGSL({ cin4, k, S, pad, pre: pre !== null, post, PX, G, CB, wh: this.half, sh: x.half, dh: out.half, zone, rows });
       const u = this.uniform([x.w, x.h, outW, outH, l.w, l.b, { f: pre ?? 0 }, 0]);
       this.add(code, [x.buf, out.buf, this.wbuf, u, ...(zone ? [this.zone.buf] : [])], Math.ceil(outW / (WG * PX)), Math.ceil(outH / WG), cout4 / G);
       return out;

@@ -219,6 +219,18 @@ fusion n'apporte que ~0,1 dB au simple mélange (13,30 → 13,42) : la limite es
 Sintel / FlyingThings), pas la fusion. Prochain levier : affiner NeuFlow sur de l'anime, avec de nouveaux épisodes
 d'action (entraînement + banc de combats plus large que 2 épisodes).
 
+**Dans le Studio local, 10/12** (extension : `test/nakawari*.js`, copies de `engine/`, `test/studio.js` charge
+`nakawari-essai5` puis `gmfss-slim3`, fusion sélective 0,12 par défaut, `?select=off`, `?gmfss=<dossier>`).
+- Chrome limite la mémoire de groupe (16 Ko par défaut, 32 Ko au plus) : les grands noyaux de NeuFlow (patchs 6×6 à
+  8×8) passent par une variante qui charge une rangée du noyau à la fois (`convWGSL rows`), exacte
+  (`check.mjs --rows 1` : mêmes écarts à PyTorch).
+- Banc du Studio dans Chrome (63 triplets, chaîne réelle du navigateur) : slim3 20,51 dB, essai5 21,03, essai5
+  sélective 21,08.
+- Studio complet (Anime4K rapide, 1080p → 4K 60 i/s, One Piece 1095, 10 s) : slim3 81,5 s, essai5 47,7 s,
+  **essai5 sélective 41,8 s** (×1,95). Haki de One Piece 1112 (11:05) : 48,7 s. Verdict à l'œil attendu.
+- Le site (`site/app`) n'est pas touché : `tools/studio-site.js` copie déjà les nouveaux fichiers, mais les poids
+  publiés restent ceux de slim3 tant que l'utilisateur n'a pas décidé.
+
 **Noms, 10/12** : le code ne s'appelle plus GMFSS. `engine/nakawari.js` (classes `Nakawari`, `NakawariSynth`),
 `engine/nakawari-ops.js` (`NakawariGraph`), `native/check.mjs`, `test/nakawari.html`, `test/suivi.html`, globales
 `NAKAWARI_TENSOR` / `NAKAWARI_TUNE`, poids par défaut `tools/.cache/nakawari-neuflow`. Les anciens dossiers de poids

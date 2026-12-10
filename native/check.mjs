@@ -75,6 +75,7 @@ const timed = async (encode) => {
 
 async function build(tensor, W, H, keep) {
   globalThis.NAKAWARI_TENSOR = tensor;
+  if (opt('rows', null)) globalThis.NAKAWARI_ROWS = true; // --rows 1 : grands noyaux une rangée à la fois (comme le navigateur)
   const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
   const select = opt('select', null) != null ? Number(opt('select')) : null; // fusion sélective (seuil)
   const net = new UPS.Nakawari(device, weights, manifest, { half: true, keep, select, ...(flowArea ? { flowArea } : {}) });
