@@ -4,8 +4,8 @@
 #
 #   py -3.13 -B tools/nakawari/train.py --drba <DRBA checkout> [--widths 28,56,96] [--iters 20000] [--name essai]
 #
-# Samples: tools/.cache/gmfss-train/ (triplets.py). Validation: the 63 triplets of tools/.cache/studio-bench.
-# Writes runs in tools/.cache/gmfss-train/<name>/: last.pt (resumed automatically), train.log.
+# Samples: tools/.cache/nakawari-train/ (triplets.py). Validation: the 63 triplets of tools/.cache/studio-bench.
+# Writes runs in tools/.cache/nakawari-train/<name>/: last.pt (resumed automatically), train.log.
 import os, sys, argparse, time, json, math, queue, threading
 sys.dont_write_bytecode = True
 ap = argparse.ArgumentParser()
@@ -16,7 +16,7 @@ ap.add_argument('--batch', type=int, default=8)
 ap.add_argument('--lr', type=float, default=1e-4)
 ap.add_argument('--name', default='essai')
 ap.add_argument('--every', type=int, default=1000, help='validation interval')
-ap.add_argument('--data', help='folder written by triplets.py (default tools/.cache/gmfss-train)')
+ap.add_argument('--data', help='folder written by triplets.py (default tools/.cache/nakawari-train)')
 ap.add_argument('--hard', help='folder of held-out large-motion samples (triplets.py), validated too')
 ap.add_argument('--init', help='checkpoint of an earlier run to start from (same widths)')
 ap.add_argument('--prune', help='checkpoint of a wider run: start from its strongest channels instead of the original')
@@ -26,6 +26,9 @@ ap.add_argument('--metric', action='store_true', help='train MetricNet too (with
 ap.add_argument('--select', type=float, help='selective fusion as in the engine: the fusion only on the tiles whose '
                 'score is above this threshold (0.12), the full-size blend elsewhere; the loss sees the composite')
 ap.add_argument('--tile', type=int, default=64, help='tile side for --select, in pixels')
+ap.add_argument('--shared', action='store_true', help='heavy per pair, light per frame (shared.py): the fusion runs '
+                'at the anchor (1/3 or 2/3) nearest to t; its correction is carried on the source pixels to t')
+ap.add_argument('--compile', action='store_true', help='torch.compile (Triton) the student and the splatting')
 args = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.abspath(args.drba)]
@@ -40,7 +43,7 @@ if args.neuflow:
     from neuflow_glue import load_neuflow, NeuFlowPair
 torch.set_grad_enabled(True)   # the DRBA softsplat module switches it off on import
 
-DATA = os.path.join(HERE, '..', '.cache', 'gmfss-train')
+DATA = os.path.join(HERE, '..', '.cache', 'nakawari-train')
 BENCH = os.path.join(HERE, '..', '.cache', 'studio-bench')
 RUN = os.path.join(DATA, args.name)
 os.makedirs(RUN, exist_ok=True)
@@ -56,25 +59,52 @@ def log(msg):
         f.write(msg + '\n')
 
 
+def splat_fwd(v, flow):
+    """Bilinear forward splatting of v (N,C,H,W) along flow (no gradient tracking)."""
+    n, c, h, w = v.shape
+    v = v.permute(0, 2, 3, 1).reshape(-1, c)
+    gx = torch.arange(w, device=v.device).view(1, 1, w) + flow[:, 0]
+    gy = torch.arange(h, device=v.device).view(1, h, 1) + flow[:, 1]
+    x0, y0 = gx.floor(), gy.floor()
+    base = (torch.arange(n, device=v.device) * h * w).view(n, 1, 1)
+    out = v.new_zeros(n * h * w, c)
+    for dx in (0, 1):
+        for dy in (0, 1):
+            ix, iy = x0 + dx, y0 + dy
+            wt = (1 - (gx - ix).abs()) * (1 - (gy - iy).abs())
+            inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
+            idx = (base + iy.clamp(0, h - 1).long() * w + ix.clamp(0, w - 1).long()).reshape(-1)
+            out.index_add_(0, idx, v * (wt * inside).reshape(-1, 1))
+    return out.view(n, h, w, c).permute(0, 3, 1, 2)
+
+
+if args.compile:   # the 4 scatter passes fused into one Triton kernel
+    splat_fwd = torch.compile(splat_fwd, dynamic=True)
+
+
+class Splat(torch.autograd.Function):
+    """Forward splatting whose gradient (in v only: flows are frozen) is a bilinear sampling of the output gradient at
+    p + flow, zeros outside: the very same corner weights, so exact, and far faster than index_add's gather."""
+    @staticmethod
+    def forward(ctx, v, flow):
+        ctx.save_for_backward(flow)
+        return splat_fwd(v, flow)
+
+    @staticmethod
+    def backward(ctx, g):
+        flow, = ctx.saved_tensors
+        n, _, h, w = g.shape
+        gx = (torch.arange(w, device=g.device).view(1, 1, w) + flow[:, 0]) * (2 / (w - 1)) - 1
+        gy = (torch.arange(h, device=g.device).view(1, h, 1) + flow[:, 1]) * (2 / (h - 1)) - 1
+        return F.grid_sample(g.contiguous(), torch.stack((gx, gy), -1), mode='bilinear', padding_mode='zeros',
+                             align_corners=True), None
+
+
 def splat_raw(x, flow, metric):
     """Softmax splatting without the final division: (x·e, e) summed. Differentiable in x and metric."""
-    n, c, h, w = x.shape
     with torch.autocast('cuda', enabled=False):
-        x, flow, e = x.float(), flow.float(), metric.float().exp()
-        v = torch.cat((x * e, e), 1).permute(0, 2, 3, 1).reshape(-1, c + 1)
-        gx = torch.arange(w, device=x.device).view(1, 1, w) + flow[:, 0]
-        gy = torch.arange(h, device=x.device).view(1, h, 1) + flow[:, 1]
-        x0, y0 = gx.floor(), gy.floor()
-        base = (torch.arange(n, device=x.device) * h * w).view(n, 1, 1)
-        out = v.new_zeros(n * h * w, c + 1)
-        for dx in (0, 1):
-            for dy in (0, 1):
-                ix, iy = x0 + dx, y0 + dy
-                wt = (1 - (gx - ix).abs()) * (1 - (gy - iy).abs())
-                inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
-                idx = (base + iy.clamp(0, h - 1).long() * w + ix.clamp(0, w - 1).long()).reshape(-1)
-                out.index_add_(0, idx, v * (wt * inside).reshape(-1, 1))
-        return out.view(n, h, w, c + 1).permute(0, 3, 1, 2)
+        x, flow, e = x.float(), flow.float().detach(), metric.float().exp()
+        return Splat.apply(torch.cat((x * e, e), 1), flow)
 
 
 def splat(x, flow, metric, strMode='soft'):
@@ -108,41 +138,55 @@ if args.prune:
     student = slim_from(wider, widths).to(CUDA)
 else:
     student = slim_from(teacher, widths).to(CUDA)
+for net in (student, teacher, metric, model.feat_ext):   # NHWC: f16 convolutions go to tensor cores without transposes
+    net.to(memory_format=torch.channels_last)
 if args.init:
     ck = torch.load(args.init)
     student.load_state_dict(ck['student'])
     if args.metric and 'metric' in ck:
         metric.load_state_dict(ck['metric'])
 
-grabbed = []
+grabbed, TEACH = [], [True]
 
 
 def grab(*inputs):
     grabbed[:] = inputs
+    if not TEACH[0]:   # teacher output not needed (shared mode, anchor): skip the heavy original fusion
+        return inputs[0][:, :3].detach()
     with torch.no_grad():   # the original fusion is a fixed reference (its inputs may carry MetricNet's gradient)
         return teacher(*[x.detach() for x in inputs])
 
 
 model.fusionnet = grab
+CL = torch.channels_last
 
 
-def prepare(a, b, t, grad=False):
-    """Fusion inputs and teacher output for frames a, b (B,3,H,W in 0..1) at time t. grad: keep MetricNet's gradient."""
-    with torch.set_grad_enabled(grad and args.metric), torch.autocast('cuda'):
+def get_reuse(a, b, grad=False):
+    """Flows, metrics and features of a pair (frozen nets without gradient; MetricNet with it when trained)."""
+    with torch.autocast('cuda'):
         with torch.no_grad():
-            reuse = list(model.reuse(a, b, 1.0)) if not (grad and args.metric) else None
-        if reuse is None:   # flows and features without gradient, MetricNet with it
-            with torch.no_grad():
-                fl = model.flownet
-                h0, h1 = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
-                f01, f10 = fl(h0, h1), fl(h1, h0)
-                fe0, fe1 = model.feat_ext(a), model.feat_ext(b)
+            fl = model.flownet
+            h0, h1 = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
+            f01, f10 = fl(h0, h1), fl(h1, h0)
+            fe0, fe1 = model.feat_ext(a.contiguous(memory_format=CL)), model.feat_ext(b.contiguous(memory_format=CL))
+        with torch.set_grad_enabled(grad and args.metric):
             m0, m1 = metric(h0, h1, f01, f10)
-            reuse = [f01, f10, m0, m1, fe0, fe1]
+    return [f01, f10, m0, m1, fe0, fe1]
+
+
+def prepare(a, b, t, grad=False, reuse=None, teach=True):
+    """Fusion inputs and teacher output for frames a, b (B,3,H,W in 0..1) at time t. grad: keep MetricNet's gradient.
+    reuse: the pair's flows and features when already computed (they do not depend on t). teach=False: no teacher."""
+    if reuse is None:
+        reuse = get_reuse(a, b, grad)
+    TEACH[0] = teach
+    with torch.set_grad_enabled(grad and args.metric), torch.autocast('cuda'):
         half = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
-        mid = rife(torch.cat(half, 1), timestep=t, scale_list=[16, 8, 4, 2, 1])[0]
+        with torch.no_grad():
+            mid = rife(torch.cat(half, 1), timestep=t, scale_list=[16, 8, 4, 2, 1])[0]
         out = model.inference(a, b, reuse, timestep0=t, timestep1=1 - t, rife=mid)
-    return [x.float() for x in grabbed], out.float().detach(), (reuse, mid)
+    TEACH[0] = True
+    return [x.float().contiguous(memory_format=CL) for x in grabbed], out.float().detach(), (reuse, mid)
 
 
 def selective(fused, a, b, t, extra):
@@ -161,6 +205,41 @@ def selective(fused, a, b, t, extra):
         sel = (score > args.select).float()
         m = F.interpolate(sel, scale_factor=args.tile, mode='nearest')
     return m * fused + (1 - m) * blend, sel.mean().item()
+
+
+def backwarp(x, flow):
+    """x sampled at p + flow(p) (bilinear, border replicated)."""
+    n, _, h, w = x.shape
+    gx = (torch.arange(w, device=x.device).view(1, 1, w) + flow[:, 0]) * (2 / (w - 1)) - 1
+    gy = (torch.arange(h, device=x.device).view(1, h, 1) + flow[:, 1]) * (2 / (h - 1)) - 1
+    return F.grid_sample(x, torch.stack((gx, gy), -1), mode='bilinear', padding_mode='border', align_corners=True)
+
+
+ANCHORS = (1 / 3, 2 / 3)
+
+
+def shared(fused, a, b, ta, extra_a, t, mid_t):
+    """Image at t from the fusion run at ta (shared.py, mode vis+tent): correction = fusion − full-size blend at ta,
+    sampled back onto each source's pixels (zero where that pixel is hidden at ta), faded near the drawings, then
+    the corrected sources are splatted to t and blended (holes: RIFE at t)."""
+    reuse, mid_a = extra_a
+    up = lambda x, k=1: F.interpolate(x.float(), scale_factor=2, mode='bilinear', align_corners=False) * k
+    f01, f10, z0, z1 = up(reuse[0], 2), up(reuse[1], 2), up(reuse[2]), up(reuse[3])
+
+    def blend(x0, x1, tt, mid):
+        s0, s1 = splat_raw(x0, tt * f01, tt * z0), splat_raw(x1, (1 - tt) * f10, (1 - tt) * z1)
+        acc = (1 - tt) * s0 + tt * s1
+        return torch.where(acc[:, -1:] < 1e-4, up(mid).clamp(0, 1), acc[:, :3] / (acc[:, -1:] + 1e-7)), s0, s1
+
+    bl, s0, s1 = blend(a, b, ta, mid_a)
+    R = fused - bl
+    g0, g1 = ta * f01, (1 - ta) * f10
+    with torch.no_grad():
+        w0, w1 = (1 - ta) * s0[:, 3:], ta * s1[:, 3:]
+        v0 = (backwarp(w0 / (w0 + w1 + 1e-7), g0) > 0.5).float()
+        v1 = (backwarp(w1 / (w0 + w1 + 1e-7), g1) > 0.5).float()
+    k = min(1.0, t * (1 - t) / (ta * (1 - ta)))
+    return blend(a + k * v0 * backwarp(R, g0), b + k * v1 * backwarp(R, g1), t, mid_t)[0]
 
 
 # ---- samples ----
@@ -250,18 +329,28 @@ def validate():
             pad = (0, -w % 128, 0, -h % 128)
             a, b = [F.pad(x[None].to(CUDA).float() / 255, pad, mode='replicate') for x in (a8, b8)]
             inputs, tout, extra = prepare(a, b, 0.5)
-            with torch.autocast('cuda'):
-                sout = student(*inputs)
-            if args.select is not None:
-                sout, part = selective(sout.float(), a, b, 0.5, extra)
-                res.setdefault((name, 'part'), []).append(part)
+            if args.shared:   # the image at 0.5 comes from an anchor 1/6 away: both anchors, scores averaged below
+                outs = []
+                for ta in ANCHORS:
+                    ia, _, ea = prepare(a, b, ta, reuse=extra[0], teach=False)
+                    with torch.autocast('cuda'):
+                        fa = student(*ia).float()
+                    outs.append(shared(fa, a, b, ta, ea, 0.5, extra[1]))
+            else:
+                with torch.autocast('cuda'):
+                    sout = student(*inputs)
+                outs = [sout]
             gt = gt8.to(CUDA).float()
-            for key, o in (('student', sout), ('teacher', tout)):
-                o = (o.float()[0, :, :h, :w].clamp(0, 1) * 255).round()
-                res.setdefault((name, key, 'db'), []).append(10 * math.log10(255 ** 2 / ((o - gt) ** 2).mean().item()))
-            d = (sout.float() - tout)[0, :, :h, :w].abs().mean(0)[None] * 255
-            areas = F.avg_pool2d(d, 16, ceil_mode=True).flatten()
-            res.setdefault((name, 'gap'), []).append(areas.topk(max(1, areas.numel() // 100)).values.mean().item())
+            db = lambda o: 10 * math.log10(255 ** 2 / ((((o.float()[0, :, :h, :w].clamp(0, 1) * 255).round() - gt) ** 2).mean().item()))
+            res.setdefault((name, 'teacher', 'db'), []).append(db(tout))
+            for sout in outs:
+                if args.select is not None:
+                    sout, part = selective(sout.float(), a, b, 0.5, extra)
+                    res.setdefault((name, 'part'), []).append(part)
+                res.setdefault((name, 'student', 'db'), []).append(db(sout))
+                d = (sout.float() - tout)[0, :, :h, :w].abs().mean(0)[None] * 255
+                areas = F.avg_pool2d(d, 16, ceil_mode=True).flatten()
+                res.setdefault((name, 'gap'), []).append(areas.topk(max(1, areas.numel() // 100)).values.mean().item())
     student.train()
     return {k: float(np.mean(v)) for k, v in res.items()}
 
@@ -320,6 +409,14 @@ else:
     report(0)
 
 threading.Thread(target=loader, daemon=True).start()
+student_c = torch.compile(student) if args.compile else student   # training only; saved weights keep their names
+PROF = None
+if os.environ.get('PROFILE'):   # PROFILE=1: profile steps 21-40 (GPU time by operation), then stop
+    from torch.profiler import profile, ProfilerActivity, record_function
+    PROF = profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], schedule=torch.profiler.schedule(wait=20, warmup=0, active=20))
+    PROF.start()
+from contextlib import nullcontext
+R = (lambda n: record_function(n)) if PROF else (lambda n: nullcontext())
 t0, acc = time.time(), 0.0
 for it in range(start + 1, args.iters + 1):
     lr = args.lr * min(1, it / 200) * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * it / args.iters)))
@@ -327,9 +424,18 @@ for it in range(start + 1, args.iters + 1):
         g['lr'] = lr
     x, t, sup = batches.get()
     x = x.to(CUDA, non_blocking=True).permute(0, 1, 4, 2, 3).float() / 255
-    inputs, tout, extra = prepare(x[:, 0], x[:, 2], t, grad=True)
-    with torch.autocast('cuda'):
-        out = student(*inputs)
+    if args.shared:   # fusion at the anchor nearest to t, judged at t (teacher and truth at t)
+        ta = min(ANCHORS, key=lambda v: abs(v - t)) if t != 0.5 else ANCHORS[it % 2]
+        with R('1 mouvement+caract'): reuse = get_reuse(x[:, 0], x[:, 2], grad=True)   # once per step: flows and features do not depend on t
+        with R('2 entrees ancrage'): inputs, _, extra_a = prepare(x[:, 0], x[:, 2], ta, grad=True, reuse=reuse, teach=False)
+        with R('3 eleve'), torch.autocast('cuda'):
+            fused = student_c(*inputs).float()
+        with R('4 maitre a t'): _, tout, extra = prepare(x[:, 0], x[:, 2], t, reuse=reuse)
+        with R('5 correction partagee'): out = shared(fused, x[:, 0], x[:, 2], ta, extra_a, t, extra[1])
+    else:
+        inputs, tout, extra = prepare(x[:, 0], x[:, 2], t, grad=True)
+        with torch.autocast('cuda'):
+            out = student(*inputs)
     if args.select is not None:   # the loss sees what the engine shows: fusion on the chosen tiles, blend elsewhere
         out, _ = selective(out.float(), x[:, 0], x[:, 2], t, extra)
     weight = focus(out.float().detach(), tout, x[:, 0], x[:, 2]) if args.focus else None
@@ -344,12 +450,18 @@ for it in range(start + 1, args.iters + 1):
                 truth = trust * truth + (1 - trust) * tout
         loss = 0.5 * loss + 0.5 * loss_to(out.float(), truth, weight)
     opt.zero_grad(set_to_none=True)
-    scaler.scale(loss).backward()
+    with R('6 retropropagation'): scaler.scale(loss).backward()
     scaler.unscale_(opt)
     torch.nn.utils.clip_grad_norm_(params, 1.0)
     scaler.step(opt)
     scaler.update()
     acc += loss.item()
+    if PROF:
+        PROF.step()
+        if it - start == 40:
+            PROF.stop()
+            print(PROF.key_averages().table(sort_by='cuda_time_total', row_limit=30))
+            sys.exit(0)
     if it % 100 == 0:
         log(f'it {it}: loss {acc / 100:.4f}, {100 / (time.time() - t0):.2f} it/s')
         t0, acc = time.time(), 0.0

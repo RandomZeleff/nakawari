@@ -38,7 +38,7 @@ console.log(`${backend}, fonctions : ${want.join(', ')}`);
 const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'weights.json'), 'utf8'));
 const wfile = fs.readFileSync(path.join(dir, 'weights.bin'));
 const weights = wfile.buffer.slice(wfile.byteOffset, wfile.byteOffset + wfile.byteLength);
-const REF = fs.existsSync(path.join(dir, 'ref.json')) ? dir : path.join(ROOT, 'tools', '.cache', 'gmfss');
+const REF = fs.existsSync(path.join(dir, 'ref.json')) ? dir : path.join(ROOT, 'tools', '.cache', 'gmfss-origine');
 const ref = JSON.parse(fs.readFileSync(path.join(REF, 'ref.json'), 'utf8'));
 const f32 = (name) => { const b = fs.readFileSync(path.join(REF, 'ref', name + '.bin')); return new Float32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength)); };
 

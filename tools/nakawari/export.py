@@ -4,7 +4,7 @@
 #   <python with torch> -I tools/nakawari/export.py --drba <DRBA checkout> [--pair a.png b.png]
 #
 # --drba: checkout of https://github.com/routineLife1/DRBA (models/ + weights/train_log_gmfss_union).
-# Writes into tools/.cache/gmfss/ (never committed):
+# Writes into tools/.cache/gmfss-origine/ (never committed):
 #   weights.bin + weights.json   f16 weights; the RIFE branch is not exported (the Studio uses its lite RIFE);
 #   ref/*.bin + ref.json         f32 inputs and intermediate tensors of one run at 512 x 384, when --pair is given.
 # Weight layouts (counted in vec4 units in the manifest, one entry per PyTorch module path):
@@ -20,7 +20,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--drba', required=True)
 ap.add_argument('--pair', nargs=2)
 ap.add_argument('--fusion', help='checkpoint of train.py: export its light fusion instead of the original')
-ap.add_argument('--out', help='output folder (default tools/.cache/gmfss)')
+ap.add_argument('--out', help='output folder (default tools/.cache/gmfss-origine)')
 ap.add_argument('--neuflow', help='<NeuFlow_v2 dir>:<mixed|sintel|things>: NeuFlow v2 in place of GMFlow')
 args = ap.parse_args()
 sys.path.insert(0, os.path.abspath(args.drba))
@@ -30,7 +30,7 @@ torch.set_grad_enabled(False)
 import models.model_gmfss_union.GMFSS as G
 from models.gmflow.trident_conv import MultiScaleTridentConv
 
-OUT = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.cache', 'gmfss')
+OUT = args.out or os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.cache', 'gmfss-origine')
 os.makedirs(os.path.join(OUT, 'ref'), exist_ok=True)
 
 model = G.Model()
@@ -135,7 +135,7 @@ for prefix, net in nets.items():
 
 data = np.concatenate(chunks)
 data.astype(np.float16).tofile(os.path.join(OUT, 'weights.bin'))
-json.dump({'model': 'GMFSS union (' + ('NeuFlow v2' if args.neuflow else 'GMFlow') + ' + MetricNet + FeatureNet + GridNet)', 'flow': 'neuflow' if args.neuflow else 'gmflow', 'dtype': 'f16', 'units': 'vec4',
+json.dump({'model': 'Nakawari (' + ('NeuFlow v2' if args.neuflow else 'GMFlow') + ' + MetricNet + FeatureNet + GridNet)', 'flow': 'neuflow' if args.neuflow else 'gmflow', 'dtype': 'f16', 'units': 'vec4',
            'vec4': off, 'layers': layers}, open(os.path.join(OUT, 'weights.json'), 'w'), separators=(',', ':'))
 print(f'weights: {off * 8 / 1e6:.1f} MB (f16), {len(layers)} layers')
 if not args.pair: sys.exit(0)

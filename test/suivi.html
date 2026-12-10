@@ -54,7 +54,7 @@
 <div id="tip"></div>
 <script>
 const q = new URLSearchParams(location.search);
-const LOG = `../tools/.cache/gmfss-train/${q.get('run') || 'essai6'}/train.log`;
+const LOG = `../tools/.cache/nakawari-train/${q.get('run') || 'essai6'}/train.log`;
 const TOTAL = Number(q.get('iters')) || 10000;
 // repères : la fusion d'origine avec le même mouvement (lue dans le journal), GMFSS d'origine (GMFlow), RIFE
 const BASE_REFS = [[20.663, 'GMFSS d’origine 20,66'], [19.15, 'RIFE actuel 19,15']];

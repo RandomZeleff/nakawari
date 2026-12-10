@@ -2,7 +2,7 @@
 # de combat, avec la fusion d'origine et une fusion allégée, et temps du mouvement d'une paire en 1920×1152.
 #
 #   <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/neuflow_eval.py --drba <DRBA> --neuflow <NeuFlow_v2> \
-#       --student tools/.cache/gmfss-train/essai4/last.pt --hard tools/.cache/gmfss-train/hard
+#       --student tools/.cache/nakawari-train/essai4/last.pt --hard tools/.cache/nakawari-train/hard
 import os, sys, argparse, json, math, time
 sys.dont_write_bytecode = True
 ap = argparse.ArgumentParser()
@@ -108,7 +108,7 @@ def evaluate(tag):
                 o = (o.float()[0, :, :h, :w].clamp(0, 1) * 255).round()
                 res.setdefault((name, key), []).append(10 * math.log10(255 ** 2 / ((o - gt) ** 2).mean().item()))
                 k = (name, key, j)
-                if tag == 'gmflow':
+                if tag == args.variants.split(',')[0]:   # la première variante sert de référence
                     refs[k] = o
                 else:
                     d = (o - refs[k]).abs().mean(0)[None]
@@ -148,6 +148,6 @@ for v in args.variants.split(','):
         line += f', slim {r["bench", "slim"]:.3f} dB'
     if hard:
         line += f' | combats : orig {r["hard", "orig"]:.3f} dB' + (f', slim {r["hard", "slim"]:.3f} dB' if student is not None else '')
-    if v != 'gmflow':
+    if v != args.variants.split(',')[0]:
         line += f' | écart pires zones à GMFlow : banc {r["bench", "orig", "gap"]:.1f}' + (f', combats {r["hard", "orig", "gap"]:.1f}' if hard else '')
     print(line, flush=True)

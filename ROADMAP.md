@@ -24,6 +24,118 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
 9. **Fusion qui prédit une correction**, largeurs rééquilibrées, RepVGG (B.5) ; puis version propre sans GMFSS (C.6).
 10. **En dernier** : int8 (B.6), professeur génératif ToonCrafter (C.7).
 
+## Nouvelle cible : vitesse hors temps réel (10/12)
+
+Décision de l'utilisateur : ne plus viser le temps réel, mais une vitesse « absurde » hors ligne (aujourd'hui 1 min
+d'anime = plusieurs minutes de calcul). Le hors-ligne autorise : analyse préalable de tout le passage, ordre de calcul
+libre (lots), calcul différé, réutilisation entre images. Pistes issues des recherches du 10/12, par ordre proposé :
+
+1. **Calcul par différence sur la chaîne d'amélioration** (Skip-Convolutions CVPR 2021 : ×3-4 ; DeltaCNN CVPR 2022 :
+   jusqu'à ×7, caméra fixe ; MotionDeltaCNN pour la caméra mobile) : Anime4K tourne sur chaque image de sortie en 4K,
+   alors que les images ajoutées ne changent que là où ça bouge. Tuiles inchangées recopiées de l'image précédente.
+2. **Lots** : plusieurs t d'une paire, ou plusieurs paires, dans la même passe de fusion (réseau étroit, limité par la
+   mémoire : un lot remplit mieux la carte). Sans perte.
+3. **Définition de production** (getnative / descale : la plupart des anime sont faits entre 720p et 900p) : détecter
+   la définition d'origine une fois par vidéo, interpoler à cette taille, agrandir après.
+4. **int8 par DP4a** (`dot4I8Packed`, dans Chrome depuis la 123) : moitié moins de mémoire lue que f16, utile justement
+   parce que la fusion est limitée par la mémoire ; demande un entraînement conscient de la quantification.
+5. **Analyse en deux passes** : passe rapide à petite taille (coupes, dessins tenus, plans fixes, panoramiques), puis
+   calcul dosé : pas de mouvement neuronal sur les paires presque identiques, panoramiques par simple transformation.
+**Mesure du Studio complet, 10/12** (`upscaler-extension/tools/studio-run.mjs`, Chrome sans fenêtre, One Piece 1095 10 s
+1080p, essai5 sélective, Anime4K rapide) : 4K60 44-51 s ; 1080p60 41,7 s ; 4K sans interpolation 2,1 s (240 images).
+Nakawari ≈ 80 % du rendu, Anime4K + encodage 4K ≈ 9 s : **la piste 1 (Anime4K par différence) plafonne à ≈ 18 %**,
+reléguée. Source réduite en 720p (lanczos) → 4K60 : **25,4 s, ×1,75 à ×2**, image très proche à l'œil sur des recadrages
+4K (traits un peu plus fins) ; côte à côte `upscaler-extension/tools/.cache/studio-compare/op1095-4k-1080-vs-720-ralenti.mp4`
+(verdict de l'utilisateur attendu). Ce n'est pas encore un vrai « descale » à la définition de production.
+
+Écartés pour l'instant : cœurs tensoriels dans Chrome (subgroup matrix toujours expérimental), WebNN (essai d'origine,
+GPU/NPU en préversion), plusieurs GPU (Chrome n'en utilise qu'un), vecteurs de mouvement du codec (CIAF, CDA-VSR :
+WebCodecs ne les expose pas), modèles génératifs (bien plus lents).
+
+## Vers le temps réel (10/12, abandonné au profit de la vitesse hors ligne)
+
+Budget pour 1 s de sortie (One Piece, Node Vulkan, 1080p → 60) : 8,4 paires × 75 ms + 56 images ajoutées × 41 ms
+(≈ 25 en sélectif) + ≈ 0,6 s d'attentes ≈ 3,5 s (≈ 2,6 s). Il faut ≈ 1 s. Leviers : (1) lourd par paire, léger par
+image ; (2) mouvement repris de la paire précédente (warm start, 8 → 2-3 passes) ; (3) travail à la définition de
+dessin (≈ 720p) puis Anime4K ; (4) décodage, encodage et relectures en parallèle.
+
+**Pré-test du levier 1, correction partagée** (`tools/nakawari/shared.py`, essai5, sans réentraîner) : la fusion ne
+tourne qu'aux ancrages (1/3 et 2/3) ; sa correction (fusion − mélange pleine taille) est ramenée sur les pixels des
+deux sources (échantillonnée à p + ta·flux), annulée là où le pixel source est caché à ta (« vis »), puis pour chaque
+t on déplace « source + correction » et on mélange. Coût par image ajoutée : deux splattings au lieu d'une fusion ;
+fusion par paire : 2 au lieu de ≈ 6,6.
+
+| Vérité à t = 0,5 | banc (63) | combats (64) |
+|---|---|---|
+| mélange seul | 20,654 | 13,333 |
+| fusion à t (aujourd'hui) | 21,238 | 13,475 |
+| correction d'un ancrage à 0,5, vis | **21,283** | **13,527** |
+| correction venue de 1/3, vis | 20,879 | 13,451 |
+| correction venue de 2/3, vis | 21,014 | 13,469 |
+
+Accord moyen avec la fusion actuelle à t = 0,2…0,8 : mélange 26,2 dB, deux ancrages 30,5 dB (banc) ; 23,4 → 27,6
+(combats). Sur extraits 1080p (t = 0,2 / 0,5 / 0,8) : One Piece 43,3 dB, JJK17 40,4, DS19 49,9 en moyenne (pires
+images 13 à 23 dB, probablement des coupes : l'aperçu n'en détecte pas).
+
+Lecture : le format lui-même ne coûte rien (ancrage au même t : +0,05 dB sur la fusion, la correction s'applique à des
+sources pleine taille) ; ce qui coûte, c'est le voyage de la correction (−0,22 à −0,36 dB sur le banc pour 1/6 d'écart
+en t, presque rien sur les combats). Sans réentraîner, on garde 40 à 60 % de l'avance de la fusion sur le banc, 80 à
+95 % sur les combats. Suite : réentraîner la fusion pour qu'elle sorte directement une correction par source, jugée
+sur plusieurs t à la fois (perte sur t tirés au hasard). Ralentis : `upscaler-extension/tools/.cache/studio-compare/
+{onepiece,jjk17,ds19}-correction-partagee-ralenti.mp4` (gauche fusion à chaque t, droite deux fusions par paire).
+
+**essai7, lancé le 10/12 vers 07:45** : `train.py --shared` (fusion à l'ancrage le plus proche de t, 1/3 ou 2/3,
+correction portée à t comme dans `shared.py`, perte au t visé contre l'original et la vérité), depuis essai5, MetricNet
+apprise, 10 000 pas, lr 5e-5, ≈ 1,6 pas/s (≈ 1 h 45 + validations). La note du banc y est la moyenne des deux ancrages
+évalués à t = 0,5 (1/6 de voyage, le pire cas réel). Départ : banc 20,914 dB (essai5 en fusion à chaque t : 21,192 au
+même banc), combats 13,434 (essai5 : 13,422). Test de 200 pas : 20,971 / 13,466. Suivi : `test/suivi.html?run=essai7`.
+Mis en pause au pas 600 pour accélérer l'entraînement, relancé de zéro avec le code ci-dessous (≈ 1 h 10).
+**Résultat (10 000 pas) : rien gagné sur le banc.** Banc 20,914 → 20,899 (plat dès le départ, 20,88-20,92), combats
+13,434 → 13,477 (+0,04). La MetricNet dérive pour servir la correction partagée : la fusion d'origine mesurée avec
+elle tombe de 21,119 à 20,980. Le réseau n'apprend donc pas à rendre sa correction « voyageuse » : la limite est le
+transport lui-même (correction échantillonnée à p + ta·flux, erreurs de mouvement et d'occultation), pas la fusion.
+Écart restant au pire voyage (1/6) : ≈ −0,3 dB face à essai5 en fusion à chaque t. Pistes : trois ancrages (voyage
+max 1/8, 3 fusions par paire au lieu de ≈ 6,6), ou accepter la perte (ralentis non entraînés : accord 40-50 dB sur
+extraits réels), ou passer au levier 2 (warm start du mouvement).
+**Rejeté à l'œil par l'utilisateur (10/12)** : sur le gros plan de Demon Slayer 19 (zoom rapide), la correction
+transportée se pose à côté et dessine des éclats et des traits fantômes sur tout le visage ; les moyennes en dB
+(40-50) ne le montrent pas. Les zones où la correction compte sont justement celles où le mouvement est faux, donc la
+combiner avec la fusion sélective n'aiderait pas. Levier 1 abandonné sous cette forme.
+
+**Levier 2 borné avant d'être construit (10/12)** : `neuflow_eval.py --variants sintel:8,…` (la première variante sert
+maintenant de référence), essai5. Ce que coûte le simple fait de faire moins de passes à 1/8 :
+
+| Passes | Mouvement PyTorch (paire, 2 sens) | Banc essai5 | Combats essai5 |
+|---|---|---|---|
+| 8 | 49,3 ms | 21,196 | 13,421 |
+| 6 | 44,0 | 21,145 | 13,416 |
+| 4 | 40,5 | 21,079 | 13,421 |
+| 3 | 38,4 | 21,013 | 13,420 |
+| 2 | 35,9 | 20,894 | 13,419 |
+
+La reprise du mouvement servirait à retrouver ces dB à 2-3 passes. Plafond du gain : dans le moteur, les 8 passes à 1/8
+coûtent ≈ 22,5 ms par paire, soit ≈ 17 ms gagnables × 8,4 paires/s ≈ 0,14 s par seconde de sortie sur ≈ 2,6 s, **≈ 5 %**.
+Mon estimation de départ (paire 75 → 40 ms) supposait que le mouvement faisait l'essentiel de la paire : faux, il n'en
+fait que ≈ 34 ms. Pas construit : trop peu pour le risque (mouvement saccadé de l'anime, coupes). Restent les leviers 4
+(attentes ≈ 0,6 s par seconde, sans perte) et 3 (définition de travail ≈ 720p, ×2 environ, à juger à l'œil).
+
+**Levier 4 mesuré (10/12)** : `render.mjs` sur One Piece 1095 (10 s, 1080p → 60, essai5, Vulkan + matrices), occupation du
+GPU relevée toutes les 200 ms. Fusion partout 42,1 s (premier lancement 74,8 s : compilation des noyaux), fusion
+sélective 0,12 **31,6 s** ; GPU occupé 94-96 % du temps dans les deux cas. Depuis que les coupes sont décidées sur le GPU,
+les attentes ont presque disparu : plafond du levier 4 ≈ 5 %, pas prioritaire. Temps réel : il manque encore ×3,2, et
+la fusion fait l'essentiel du calcul.
+
+**Entraînement accéléré, 10/12** (mêmes scores au pas 0, 200 et 400, à l'arrondi près) : 1,65 → **2,78 pas/s (×1,68)** en
+`--shared`, carte libre.
+- Mouvement et caractéristiques calculés une fois par pas (ils ne dépendent pas de t), maître sauté à l'ancrage,
+  réseaux en `channels_last` : 1,65 → 2,21.
+- Dérivée du splatting par `grid_sample` (mêmes poids bilinéaires, exacte à 1,8e-5) au lieu du `gather` d'`index_add_` :
+  2,21 → 2,78.
+- `torch.compile` (`--compile`, triton-windows 3.7.1 installé dans le venv DRBA) : aucun gain (2,79), laissé en option.
+  cupy non installé (demande la boîte à outils CUDA).
+- Profil (`PROFILE=1`, avant la dérivée `grid_sample`) : maître au t visé 30 % du pas, entrées à l'ancrage 15 %, splatting
+  ≈ 15 %, mouvement 11 %. Levier suivant : le maître (calculé moins souvent ou stocké), mais il change la recette.
+
 ## A. Moteur, sans réentraîner
 
 1. [~] **Cœurs tensoriels.** Pas dans Chrome sur ce PC (Chrome 158, `test/tensor-probe.html`) : Chrome n'y a que
@@ -220,7 +332,7 @@ Sintel / FlyingThings), pas la fusion. Prochain levier : affiner NeuFlow sur de 
 d'action (entraînement + banc de combats plus large que 2 épisodes).
 
 **Dans le Studio local, 10/12** (extension : `test/nakawari*.js`, copies de `engine/`, `test/studio.js` charge
-`nakawari-essai5` puis `gmfss-slim3`, fusion sélective 0,12 par défaut, `?select=off`, `?gmfss=<dossier>`).
+`nakawari-essai5`, fusion sélective 0,12 par défaut, `?select=off`, `?nakawari=<dossier>`).
 - Chrome limite la mémoire de groupe (16 Ko par défaut, 32 Ko au plus) : les grands noyaux de NeuFlow (patchs 6×6 à
   8×8) passent par une variante qui charge une rangée du noyau à la fois (`convWGSL rows`), exacte
   (`check.mjs --rows 1` : mêmes écarts à PyTorch).
@@ -233,8 +345,9 @@ d'action (entraînement + banc de combats plus large que 2 épisodes).
 
 **Noms, 10/12** : le code ne s'appelle plus GMFSS. `engine/nakawari.js` (classes `Nakawari`, `NakawariSynth`),
 `engine/nakawari-ops.js` (`NakawariGraph`), `native/check.mjs`, `test/nakawari.html`, `test/suivi.html`, globales
-`NAKAWARI_TENSOR` / `NAKAWARI_TUNE`, poids par défaut `tools/.cache/nakawari-neuflow`. Les anciens dossiers de poids
-(`tools/.cache/gmfss*`) gardent leur nom : la jonction est partagée avec l'extension, dont les pages les lisent.
+`NAKAWARI_TENSOR` / `NAKAWARI_TUNE`, poids par défaut `tools/.cache/nakawari-neuflow`. Dossiers du cache renommés le 10/12
+(`gmfss-train` → `nakawari-train`, slim3 rangé dans `nakawari-train/anciens-exports/`, export du maître
+`gmfss` → `gmfss-origine`) ; dans l'extension, plus aucun « gmfss » pour notre modèle (`?nakawari=`, `site/app/nakawari/`).
 « GMFSS d'origine » reste le nom du modèle de départ (maître de la distillation, repère des mesures).
 
 **essai5, lancé le 10/12** : `train.py --neuflow <NeuFlow_v2>:sintel:8 --metric --init essai4/last.pt`, 20 000 pas,
@@ -289,3 +402,56 @@ la MetricNet apprise (clé `metric`). Ensuite : fusion sélective (B.5, M2M-SSR 
 - [NeuFlow v2](https://arxiv.org/abs/2408.10161) · [SGM-VFI](https://arxiv.org/abs/2404.06913) · [BiM-VFI](https://arxiv.org/abs/2412.11365) · [AnimeInterp](https://github.com/lisiyao21/AnimeInterp) · [GMA + style (IPSJ 2025)](https://www.ipsj.or.jp/event/taikai/87/WEB/data/pdf/6S-03.html)
 - [InterpAny-Clearer](https://arxiv.org/abs/2311.08007) · [Cohérence de texture](https://arxiv.org/abs/2203.10291) · [TPS-Inbetween](https://arxiv.org/abs/2408.09131)
 - [AnimeRun](https://lisiyao21.github.io/projects/AnimeRun) · [ToonCrafter](https://arxiv.org/abs/2405.17933) · [DRBA](https://github.com/hyw-dev/DRBA)
+
+**Studio : définition de travail 720p par défaut (10/12)** — option « Calcul » retirée, 720p imposé (`?work=` pour le banc).
+Décomposition (op1095 10 s → 4K60, 720p de travail, `studio-run.mjs` + `?prof=1` / `?prof=stages`) : 84 paires seulement
+(dessins tenus) pour 565 images inventées. Paires 7,0 s (dont mouvement ≈ 2 s), synthèse 14,1 s, Anime4K des images
+inventées 4,0 s. Par image inventée : **fusion 12,6 ms (63 passes)**, splatting 3,3 ms, sélection 1,8 ms, RIFE lite 2,7 ms.
+Le mouvement n'est plus le goulot : le réduire encore (`?flow=61440`) ne gagne que ≈ 2 s.
+
+| travail | durée | écart à la définition source (moy / pire image) |
+|---|---|---|
+| source 1080p | 44,7 s | référence |
+| 720p | 25,9 s | 41,1 / 31,8 dB |
+| 720p + mouvement 320×192 | 23,7 s | 40,1 / 30,2 dB |
+| 640p | 22,5 s | 39,3 / 30,5 dB |
+| 540p (remplissage à 640) | 20,4 s | 37,1 / 29,7 dB |
+
+Descendre sous 720p rapporte peu (−13 à −21 %) pour une perte nette : la suite est de rendre **la fusion** moins
+chère (fusion à demi-taille puis agrandissement, à la RIFE, ou réseau plus étroit), donc un réentraînement.
+
+**Application locale : banc Rust + TensorRT for RTX (10/12)** — `app/kira-bench` (crate `ort` 2.0.0-rc.15, ONNX Runtime
+1.32 chargé à l'exécution, greffon `onnxruntime-ep-nv-tensorrt-rtx-cu12` 0.5.1 dans `.venv-trt`, ≈ 105 Mo, TensorRT-RTX 1.8
+et CUDA 12 inclus). Fusion seule (SlimGridNet 20/40/64, poids aléatoires : même temps), exportée par
+`tools/nakawari/fusion_onnx.py`, données sur la carte (liaison d'E/S), RTX 4060 :
+
+| fusion, demi-précision | 1280×768 (travail 720p) | 1920×1152 |
+|---|---|---|
+| WebGPU Chrome, image entière (`select=off`) | 22,0 ms | — |
+| WebGPU Chrome, fusion sélective 0,12 | 12,6 ms | — |
+| PyTorch cuDNN | 16,0 ms | 48,2 ms |
+| **Rust + TensorRT for RTX** | **8,8 ms** | 21,9 ms |
+
+×2,5 sur l'image entière, ×1,4 seulement contre notre fusion sélective (TensorRT calcule toute l'image). Compilation à
+l'ouverture ≈ 2 s. Pleine précision : 23,5 ms (TensorRT-RTX suit les types du modèle : exporter en f16). Projection pour le
+rendu complet (non mesurée) : fusion seule remplacée ≈ −10 % ; tout le moteur natif (Vulkan −25 % déjà mesuré + fusion
+TensorRT) ≈ −35 à −40 %. Pistes : tout le graphe de synthèse en ONNX (splatting = opérateur à écrire), FP8/INT8
+(cœurs Ada), fusion par tuiles choisies en lot.
+
+**Rejeu natif d'un rendu complet (10/12)** — `app/kira-bench/src/bin/replay.rs` rejoue la suite exacte de calculs d'un
+rendu du Studio (journal `?trace=1`, `TRACE=` de `studio-run.mjs`) : One Piece 1095 10 s, travail 720p, 84 paires,
+553 images calculées. Graphes ONNX de `tools/nakawari/native_graph.py` (pair, rife, fuse ; essai5) sur TensorRT for RTX,
+splatting par noyau CUDA compilé à l'exécution (NVRTC de PyTorch, sans en-têtes) : TensorRT for RTX n'a pas
+l'addition par dispersion (ScatterElements/ScatterND add refusés), et le splatting ONNX sur CUDA générique coûte 53 ms.
+ONNX Runtime 1.32 pour l'app (`tools/.cache/trt/ort132`), 1.26 GPU dans `.venv-trt` pour les essais Python.
+
+| interpolation seule | Chrome (WebGPU) | natif (Rust + TensorRT + CUDA) |
+|---|---|---|
+| par paire | 83 ms | **22,5 ms** |
+| par image calculée | ≈ 25 ms | 20,0 ms (RIFE 4,35 · splatting 7,67 · fusion 8,02) |
+| total (84 paires, 553 images) | ≈ 21 s | **13,0 s (×1,6)** |
+
+Image conforme (synthèse contre PyTorch : 68 dB ; image rejouée propre à l'œil). Le natif est désavantagé ici : RIFE
+4.26 lourd au lieu du lite du Studio, fusion sur toute l'image, noyau de splatting naïf (7,7 ms contre 3,3 en WebGPU,
+une boucle d'atomiques par canal). Avec un splatting à ≈ 2,5 ms et RIFE lite : ≈ 9-10 s (×2,1 à ×2,3). Anime4K et
+l'encodage ne sont pas portés (≈ 4-5 s dans Chrome pour ce rendu 4K ; NVENC en natif).

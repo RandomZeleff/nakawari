@@ -31,6 +31,7 @@ contrainte de compatibilité. « GMFSS d'origine » désigne dans les mesures le
 | `native/check.mjs` | tout le moteur sous dawn.node : exactitude contre PyTorch, chrono paire / image (`--tensor 0/1`, `--select <seuil>`) |
 | `native/probe.mjs`, `native/gemm.mjs` | hors navigateur (dawn.node, Vulkan) : sonde et banc des cœurs tensoriels |
 | `test/tensor-probe.html` | même sonde dans Chrome |
+| `app/kira-bench` | **application native (Rust)** : ONNX Runtime + TensorRT for RTX, splatting en CUDA (NVRTC) ; `kira-bench` chronomètre la fusion, `replay` rejoue un rendu du Studio (graphes de `tools/nakawari/native_graph.py`, `fusion_onnx.py`) |
 
 `tools/.cache/` (ignoré) contient données, runs, poids exportés et vidéos de comparaison. Rien de tout ça n'est publié :
 les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et les épisodes sont protégés.
@@ -49,8 +50,8 @@ les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et le
 
 ```
 <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \
-  --data tools/.cache/gmfss-train/data2,tools/.cache/gmfss-train/data3 --hard tools/.cache/gmfss-train/hard \
-  --focus 1 --prune tools/.cache/gmfss-train/essai3/last.pt
+  --data tools/.cache/nakawari-train/data2,tools/.cache/nakawari-train/data3 --hard tools/.cache/nakawari-train/hard \
+  --focus 1 --prune tools/.cache/nakawari-train/essai3/last.pt
 <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/export.py --drba <DRBA> --neuflow <NeuFlow_v2>:sintel --fusion <run>/last.pt --out tools/.cache/<export> --pair a.png b.png
 node tools/nakawari/page.mjs "test/nakawari.html?half=1&dir=nakawari-essai5&size=1920x1152&profile=1"
 ```
@@ -59,7 +60,7 @@ La validation de `train.py` utilise les 63 triplets de `tools/.cache/studio-benc
 
 ## Où on en est (RTX 4060, 1920×1152, f16)
 
-Modèle retenu : **essai5** (`tools/.cache/nakawari-essai5`, run `gmfss-train/essai5`, pas 14 000) : mouvement NeuFlow v2
+Modèle retenu : **essai5** (`tools/.cache/nakawari-essai5`, run `nakawari-train/essai5`, pas 14 000) : mouvement NeuFlow v2
 (8 itérations), MetricNet réapprise, fusion allégée 20/40/64 (7,8× moins de calcul que la fusion d'origine), fusion
 sélective au seuil 0,12 (`render.mjs --select 0.12`).
 
@@ -74,7 +75,7 @@ Fusion sélective : la fusion ne travaille que sur ~55 % des tuiles du banc (90 
 réel 18 à 27 % plus court, à l'œil identique. Les combats plafonnent à ~13,4 dB quel que soit l'entraînement de la
 fusion : la limite y est le mouvement, et en partie l'anime lui-même (ROADMAP, essai6).
 
-Essais écartés (journaux dans `tools/.cache/gmfss-train/journaux/`) : essai1-3 (largeurs, élagage), essai4 (GMFlow,
+Essais écartés (journaux dans `tools/.cache/nakawari-train/journaux/`) : essai1-3 (largeurs, élagage), essai4 (GMFlow,
 remplacé par NeuFlow), essai6 (entraîné sur la composition sélective : aucun gain).
 
 Suite : [ROADMAP.md](ROADMAP.md).

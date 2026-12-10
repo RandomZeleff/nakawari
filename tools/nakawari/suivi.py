@@ -17,11 +17,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Location', PAGE)
             self.end_headers()
             return
-        log = re.fullmatch(r'/tools/\.cache/gmfss-train/([\w-]+)/train\.log', path)
+        log = re.fullmatch(r'/tools/\.cache/nakawari-train/([\w-]+)/train\.log', path)
         if path == PAGE:
             file, kind = os.path.join(ROOT, 'test', 'suivi.html'), 'text/html'
         elif log:
-            file, kind = os.path.join(ROOT, 'tools', '.cache', 'gmfss-train', log[1], 'train.log'), 'text/plain'
+            file, kind = os.path.join(ROOT, 'tools', '.cache', 'nakawari-train', log[1], 'train.log'), 'text/plain'
         else:
             return self.send_error(404)
         try:

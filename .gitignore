@@ -4,3 +4,5 @@ __pycache__/
 *.pt
 *.bin
 *.mp4
+.venv-trt/
+app/*/target/

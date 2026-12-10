@@ -8,7 +8,7 @@
 #   - indice : désaccord entre les deux images déplacées + trous, calculable sur le GPU pour presque rien.
 #
 #   <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/selective.py --drba <DRBA> --neuflow <NeuFlow_v2> \
-#       --student tools/.cache/gmfss-train/essai4/last.pt --hard tools/.cache/gmfss-train/hard [--clips a.mp4@12:00,...]
+#       --student tools/.cache/nakawari-train/essai4/last.pt --hard tools/.cache/nakawari-train/hard [--clips a.mp4@12:00,...]
 import os, sys, argparse, json, math, subprocess
 sys.dont_write_bytecode = True
 sys.stdout.reconfigure(encoding="utf-8")
