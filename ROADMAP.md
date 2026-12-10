@@ -175,6 +175,10 @@ peu plus net (traits fins non adoucis) ; zones sombres en mouvement souvent lais
 valeur absolue) : à surveiller. Utilisateur : aucun défaut vu, mais extraits peu animés. Test ajouté sur One Piece 1112 (jamais vu à
 l'entraînement), haki des rois à 11:05 et 14:45 (`onepiece-{665,885}-*-ralenti.mp4`) : 65 et 71 % de tuiles fusionnées,
 la règle garde la fusion sur les éclairs et les débris ; aucune différence visible à mon œil côte à côte.
+Défaut signalé par l'utilisateur à 15 s du ralenti 665 (image toute floue, identique des deux côtés) : saut de cadrage
+gros plan → plan large entre deux images dessinées. L'aperçu PyTorch n'a pas de détection de coupe ; le vrai moteur
+(`render.mjs`, 56 coupes sur ces 10 s) traite ce saut comme une coupe et passe proprement. Rien à voir avec la fusion
+sélective.
 Reste ensuite : noyaux (convolutions qui sautent les tuiles
 inactives, zone active élargie selon le champ récepteur, plutôt que des tuiles empaquetées avec marges).
 
