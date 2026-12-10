@@ -7,7 +7,7 @@
 #   - oracle : les tuiles où le mélange s'écarte le plus de la fusion (borne haute, non calculable en vrai) ;
 #   - indice : désaccord entre les deux images déplacées + trous, calculable sur le GPU pour presque rien.
 #
-#   <DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/selective.py --drba <DRBA> --neuflow <NeuFlow_v2> \
+#   <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/selective.py --drba <DRBA> --neuflow <NeuFlow_v2> \
 #       --student tools/.cache/gmfss-train/essai4/last.pt --hard tools/.cache/gmfss-train/hard [--clips a.mp4@12:00,...]
 import os, sys, argparse, json, math, subprocess
 sys.dont_write_bytecode = True
@@ -74,6 +74,8 @@ rife.load_state_dict({k.replace('module.', ''): v for k, v in sd.items()}, stric
 ck = torch.load(args.student, map_location='cpu', weights_only=True)
 student = SlimGridNet(ck['widths']).to(CUDA).eval()
 student.load_state_dict(ck['student'])
+if 'metric' in ck:  # MetricNet réapprise avec la fusion (train.py --metric)
+    model.metricnet.load_state_dict(ck['metric'])
 grabbed, MASK = [], [None]
 
 

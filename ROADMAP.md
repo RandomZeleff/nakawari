@@ -94,7 +94,7 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
 ## B. Architecture
 
 
-**NeuFlow v2 à la place de GMFlow, essai du 10/12** (`tools/gmfss/neuflow_eval.py`, `neuflow_glue.py`, `preview.py
+**NeuFlow v2 à la place de GMFlow, essai du 10/12** (`tools/nakawari/neuflow_eval.py`, `neuflow_glue.py`, `preview.py
 --neuflow`). Dépôt officiel [neufieldrobotics/NeuFlow_v2](https://github.com/neufieldrobotics/NeuFlow_v2) (code
 Apache-2.0, poids sans licence explicite) cloné dans `nakawari-deps/`. Branché tel quel, sans rien réentraîner
 (MetricNet, FeatureNet et fusion appris sur GMFlow), mouvement calculé comme GMFSS à demi-taille, les deux sens en
@@ -149,7 +149,7 @@ attentes + décodage/encodage ≈ 6 s. Le mouvement ne pèse plus que ≈ 11 % :
   l'image source si c'est une coupe, le décompte est relu sans attendre. Plus aucune relecture bloquante par paire ;
   sortie identique (601 images, pire écart 48 dB = bruit d'encodage). Gain à chronométrer quand la carte sera libre.
 
-**Fusion sélective, mesure préalable du 10/12** (`tools/gmfss/selective.py`, fusion slim4 + NeuFlow, tuiles de 64 px à
+**Fusion sélective, mesure préalable du 10/12** (`tools/nakawari/selective.py`, fusion slim4 + NeuFlow, tuiles de 64 px à
 1920 de large). Repli = mélange des deux images déplacées en pleine taille (splatting softmax des images source, trous
 comblés par RIFE). Indice = désaccord entre les deux images déplacées (lissé 8 px) ou trou, max par tuile, + une tuile
 de marge. Coupure franche entre tuiles (coutures non traitées).
@@ -195,6 +195,24 @@ inactives, zone active élargie selon le champ récepteur, plutôt que des tuile
 - Rendus 10 s (carte partagée avec l'entraînement, temps gonflés, rapport indicatif) : One Piece 89,1 → 64,6 s (−27 %),
   JJK 90,2 → 74,0 s (−18 %). Écart à la fusion partout : 48,6 dB en moyenne, pire image 43,8 dB (côté sélectif plus
   net). À refaire carte libre, et à juger à l'œil dans le moteur.
+
+**essai5 arrêté au pas 14 000, le 10/12** : plateau depuis ~4 000 pas, le point 14 000 était le meilleur sur les quatre
+mesures (banc 21,192, écart banc 20,12, combats 13,422, écart combats 22,31). Exporté dans `tools/.cache/nakawari-essai5`
+(MetricNet réapprise comprise), exact dans le moteur (out 9,7e-4 ; sélectif 6,8e-4, 26 / 48 tuiles comme PyTorch).
+En fusion sélective (`selective.py --sparse`, réglage du moteur : sélection sans marge, calcul +1 tuile) :
+
+| | banc, fusion partout | banc, sélective | combats, sélective | mélange seul (banc) |
+|---|---|---|---|---|
+| essai4 | 21,145 | 21,197 | 13,412 | 20,721 |
+| essai5 | 21,187 | 21,220 | 13,415 | 20,654 |
+
+essai5 gagne un peu partout et devient la base. Mais sa MetricNet, apprise pour la fusion seule, dégrade le mélange
+(−0,07 dB), qui produit pourtant plus de la moitié de l'image en fusion sélective.
+
+**essai6, lancé le 10/12 : apprendre ce que le moteur affiche** (`train.py --select 0.12`). L'image jugée par la perte est
+la composition du moteur (fusion sur les tuiles choisies, mélange pleine taille ailleurs, RIFE dans les trous). La fusion
+n'apprend plus que là où elle sert ; la MetricNet reçoit l'erreur du mélange. Depuis essai5, 10 000 pas, lr 5e-5.
+Le journal donne en plus la part de tuiles fusionnées ; « bench student » y est la note de la composition.
 
 **Noms, 10/12** : le code ne s'appelle plus GMFSS. `engine/nakawari.js` (classes `Nakawari`, `NakawariSynth`),
 `engine/nakawari-ops.js` (`NakawariGraph`), `native/check.mjs`, `test/nakawari.html`, `test/suivi.html`, globales

@@ -17,14 +17,15 @@ contrainte de compatibilité. « GMFSS d'origine » désigne dans les mesures le
 | `engine/nakawari.js` | le réseau : liste « image » (une fois par image), « paire », « synthèse » (une fois par image ajoutée) |
 | `test/nakawari.html` | banc : comparaison étape par étape avec PyTorch, chrono, profil (`?profile=1` par étape, `=2` par convolution) |
 | `test/suivi.html` | tableau de suivi d'un entraînement (`?run=<nom>`) |
-| `tools/gmfss/train.py` | entraînement de la fusion allégée (distillation + vraies images du milieu) |
-| `tools/gmfss/student.py` | fusion allégée (mêmes couches que GridNet, largeurs réduites) et élagage |
-| `tools/gmfss/export.py` | export des poids f16 pour le WebGPU (+ tenseurs de référence) |
-| `tools/gmfss/triplets.py` | extraction des triplets d'entraînement depuis des vidéos |
-| `tools/gmfss/preview.py` | vidéo de comparaison PyTorch (`--neuflow` : GMFlow contre NeuFlow v2) |
-| `tools/gmfss/neuflow_eval.py`, `neuflow_glue.py` | NeuFlow v2 à la place de GMFlow : qualité et temps |
-| `tools/gmfss/page.mjs` | ouvre une page de banc dans Chrome sans fenêtre et affiche son journal |
-| `tools/gmfss/suivi.py` | serveur du tableau de suivi (téléphone) |
+| `tools/nakawari/train.py` | entraînement de la fusion allégée (distillation + vraies images du milieu ; `--select` : sur la composition du moteur) |
+| `tools/nakawari/student.py` | fusion allégée (mêmes couches que GridNet, largeurs réduites) et élagage |
+| `tools/nakawari/export.py` | export des poids f16 pour le WebGPU (+ tenseurs de référence) |
+| `tools/nakawari/triplets.py` | extraction des triplets d'entraînement depuis des vidéos |
+| `tools/nakawari/preview.py` | vidéo de comparaison PyTorch (`--neuflow` : GMFlow contre NeuFlow v2) |
+| `tools/nakawari/neuflow_eval.py`, `neuflow_glue.py` | NeuFlow v2 à la place de GMFlow : qualité et temps |
+| `tools/nakawari/selective.py`, `selective_ref.py` | fusion sélective : mesure, simulation du calcul creux, ralentis ; références pour `check.mjs --select` |
+| `tools/nakawari/page.mjs` | ouvre une page de banc dans Chrome sans fenêtre et affiche son journal |
+| `tools/nakawari/suivi.py` | serveur du tableau de suivi (téléphone) |
 | `native/render.mjs` | **moteur de rendu labo** : vidéo → 60 i/s par Nakawari, ffmpeg + dawn.node (Vulkan, cœurs tensoriels) |
 | `engine/interp.js`, `engine/rife.js` | suivi des dessins tenus et des coupes, RIFE lite : copiés de l'extension (src/) |
 | `native/check.mjs` | tout le moteur sous dawn.node : exactitude contre PyTorch, chrono paire / image (`--tensor 0/1`, `--select <seuil>`) |
@@ -47,11 +48,11 @@ les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et le
   `node native/render.mjs <ce dossier> <vidéo> <sortie.mp4> [--from 12:00 --to 12:10] [--dir nakawari-neuflow] [--select 0.12]`.
 
 ```
-<DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \
+<DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \
   --data tools/.cache/gmfss-train/data2,tools/.cache/gmfss-train/data3 --hard tools/.cache/gmfss-train/hard \
   --focus 1 --prune tools/.cache/gmfss-train/essai3/last.pt
-<DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/export.py --drba <DRBA> --fusion <run>/last.pt --out tools/.cache/gmfss-slim4
-node tools/gmfss/page.mjs "test/nakawari.html?half=1&dir=nakawari-neuflow&size=1920x1152&profile=1"
+<DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/export.py --drba <DRBA> --fusion <run>/last.pt --out tools/.cache/gmfss-slim4
+node tools/nakawari/page.mjs "test/nakawari.html?half=1&dir=nakawari-neuflow&size=1920x1152&profile=1"
 ```
 
 La validation de `train.py` utilise les 63 triplets de `tools/.cache/studio-bench/` (banc de Kira Studio).

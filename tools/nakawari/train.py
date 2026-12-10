@@ -1,8 +1,8 @@
-# Trial training of the light GMFSS fusion (student.py). GMFlow, MetricNet, FeatureNet and RIFE stay frozen; the
+# Training of Nakawari's light fusion (student.py), derived from the GMFSS union fusion. GMFlow, MetricNet, FeatureNet and RIFE stay frozen; the
 # narrow fusion starts from the original's channels and learns from it (distillation) and from real middle drawings.
 # Local feasibility trial only: it starts from and copies the GMFSS union weights, whose licence is not stated.
 #
-#   py -3.13 -B tools/gmfss/train.py --drba <DRBA checkout> [--widths 28,56,96] [--iters 20000] [--name essai]
+#   py -3.13 -B tools/nakawari/train.py --drba <DRBA checkout> [--widths 28,56,96] [--iters 20000] [--name essai]
 #
 # Samples: tools/.cache/gmfss-train/ (triplets.py). Validation: the 63 triplets of tools/.cache/studio-bench.
 # Writes runs in tools/.cache/gmfss-train/<name>/: last.pt (resumed automatically), train.log.
@@ -23,6 +23,9 @@ ap.add_argument('--prune', help='checkpoint of a wider run: start from its stron
 ap.add_argument('--focus', type=float, default=0.0, help='extra loss weight where things move or the student is far off')
 ap.add_argument('--neuflow', help='<NeuFlow_v2 dir>:<mixed|sintel|things>:<iters>: NeuFlow v2 motion instead of GMFlow')
 ap.add_argument('--metric', action='store_true', help='train MetricNet too (with the fusion)')
+ap.add_argument('--select', type=float, help='selective fusion as in the engine: the fusion only on the tiles whose '
+                'score is above this threshold (0.12), the full-size blend elsewhere; the loss sees the composite')
+ap.add_argument('--tile', type=int, default=64, help='tile side for --select, in pixels')
 args = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.abspath(args.drba)]
@@ -53,8 +56,8 @@ def log(msg):
         f.write(msg + '\n')
 
 
-def splat(x, flow, metric, strMode='soft'):
-    """Softmax splatting (forward warp), same result as the reference operator; no gradient is needed here."""
+def splat_raw(x, flow, metric):
+    """Softmax splatting without the final division: (x·e, e) summed. Differentiable in x and metric."""
     n, c, h, w = x.shape
     with torch.autocast('cuda', enabled=False):
         x, flow, e = x.float(), flow.float(), metric.float().exp()
@@ -71,8 +74,13 @@ def splat(x, flow, metric, strMode='soft'):
                 inside = (ix >= 0) & (ix < w) & (iy >= 0) & (iy < h)
                 idx = (base + iy.clamp(0, h - 1).long() * w + ix.clamp(0, w - 1).long()).reshape(-1)
                 out.index_add_(0, idx, v * (wt * inside).reshape(-1, 1))
-        out = out.view(n, h, w, c + 1).permute(0, 3, 1, 2)
-        return out[:, :c] / (out[:, c:] + 1e-7)
+        return out.view(n, h, w, c + 1).permute(0, 3, 1, 2)
+
+
+def splat(x, flow, metric, strMode='soft'):
+    """Softmax splatting (forward warp), same result as the reference operator."""
+    out = splat_raw(x, flow, metric)
+    return out[:, :-1] / (out[:, -1:] + 1e-7)
 
 
 G.warp = splat
@@ -101,7 +109,10 @@ if args.prune:
 else:
     student = slim_from(teacher, widths).to(CUDA)
 if args.init:
-    student.load_state_dict(torch.load(args.init)['student'])
+    ck = torch.load(args.init)
+    student.load_state_dict(ck['student'])
+    if args.metric and 'metric' in ck:
+        metric.load_state_dict(ck['metric'])
 
 grabbed = []
 
@@ -131,7 +142,25 @@ def prepare(a, b, t, grad=False):
         half = [F.interpolate(x, scale_factor=0.5, mode='bilinear', align_corners=False) for x in (a, b)]
         mid = rife(torch.cat(half, 1), timestep=t, scale_list=[16, 8, 4, 2, 1])[0]
         out = model.inference(a, b, reuse, timestep0=t, timestep1=1 - t, rife=mid)
-    return [x.float() for x in grabbed], out.float().detach()
+    return [x.float() for x in grabbed], out.float().detach(), (reuse, mid)
+
+
+def selective(fused, a, b, t, extra):
+    """Engine composite (engine/nakawari.js, select): the fusion on the tiles whose score is above --select, elsewhere
+    the blend of both source frames splatted at full size (holes: RIFE). Returns the image and the fused share."""
+    reuse, mid = extra
+    up = lambda x, k=1: F.interpolate(x.float(), scale_factor=2, mode='bilinear', align_corners=False) * k
+    f01, f10, z0, z1 = up(reuse[0], 2), up(reuse[1], 2), up(reuse[2]), up(reuse[3])
+    s0, s1 = splat_raw(a, t * f01, t * z0), splat_raw(b, (1 - t) * f10, (1 - t) * z1)
+    acc = (1 - t) * s0 + t * s1
+    blend = torch.where(acc[:, -1:] < 1e-4, up(mid).clamp(0, 1), acc[:, :3] / (acc[:, -1:] + 1e-7))
+    with torch.no_grad():
+        w0, w1 = s0[:, :3] / (s0[:, 3:] + 1e-7), s1[:, :3] / (s1[:, 3:] + 1e-7)
+        miss = ((s0[:, 3:] < 1e-3) | (s1[:, 3:] < 1e-3)).float()
+        score = F.max_pool2d(F.avg_pool2d(torch.maximum((w0 - w1).abs().mean(1, True), miss), 8, 8), args.tile // 8)
+        sel = (score > args.select).float()
+        m = F.interpolate(sel, scale_factor=args.tile, mode='nearest')
+    return m * fused + (1 - m) * blend, sel.mean().item()
 
 
 # ---- samples ----
@@ -220,9 +249,12 @@ def validate():
             h, w = gt8.shape[1:]
             pad = (0, -w % 128, 0, -h % 128)
             a, b = [F.pad(x[None].to(CUDA).float() / 255, pad, mode='replicate') for x in (a8, b8)]
-            inputs, tout = prepare(a, b, 0.5)
+            inputs, tout, extra = prepare(a, b, 0.5)
             with torch.autocast('cuda'):
                 sout = student(*inputs)
+            if args.select is not None:
+                sout, part = selective(sout.float(), a, b, 0.5, extra)
+                res.setdefault((name, 'part'), []).append(part)
             gt = gt8.to(CUDA).float()
             for key, o in (('student', sout), ('teacher', tout)):
                 o = (o.float()[0, :, :h, :w].clamp(0, 1) * 255).round()
@@ -240,6 +272,8 @@ def report(it):
     line += f', gap {v["bench", "gap"]:.2f}'
     if hard:
         line += f' | hard: {v["hard", "student", "db"]:.3f} vs {v["hard", "teacher", "db"]:.3f} dB, gap {v["hard", "gap"]:.2f}'
+    if args.select is not None:
+        line += f' | fused tiles: bench {100 * v["bench", "part"]:.0f} %' + (f', hard {100 * v["hard", "part"]:.0f} %' if hard else '')
     log(line)
 
 
@@ -293,9 +327,11 @@ for it in range(start + 1, args.iters + 1):
         g['lr'] = lr
     x, t, sup = batches.get()
     x = x.to(CUDA, non_blocking=True).permute(0, 1, 4, 2, 3).float() / 255
-    inputs, tout = prepare(x[:, 0], x[:, 2], t, grad=True)
+    inputs, tout, extra = prepare(x[:, 0], x[:, 2], t, grad=True)
     with torch.autocast('cuda'):
         out = student(*inputs)
+    if args.select is not None:   # the loss sees what the engine shows: fusion on the chosen tiles, blend elsewhere
+        out, _ = selective(out.float(), x[:, 0], x[:, 2], t, extra)
     weight = focus(out.float().detach(), tout, x[:, 0], x[:, 2]) if args.focus else None
     loss = loss_to(out.float(), tout, weight)
     if sup:

@@ -1,7 +1,7 @@
 # GMFlow remplacé par NeuFlow v2 dans GMFSS, sans réentraîner : qualité sur le banc (63 triplets) et les passages
 # de combat, avec la fusion d'origine et une fusion allégée, et temps du mouvement d'une paire en 1920×1152.
 #
-#   <DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/neuflow_eval.py --drba <DRBA> --neuflow <NeuFlow_v2> \
+#   <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/neuflow_eval.py --drba <DRBA> --neuflow <NeuFlow_v2> \
 #       --student tools/.cache/gmfss-train/essai4/last.pt --hard tools/.cache/gmfss-train/hard
 import os, sys, argparse, json, math, time
 sys.dont_write_bytecode = True

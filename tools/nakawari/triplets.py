@@ -1,6 +1,6 @@
 # Training samples for the light GMFSS fusion, cut from local videos.
 #
-#   py -3.13 -B tools/gmfss/triplets.py --out <dir> [--per 2000] "video.mp4" "video.mp4!720-840" "video.mp4@720-840" ...
+#   py -3.13 -B tools/nakawari/triplets.py --out <dir> [--per 2000] "video.mp4" "video.mp4!720-840" "video.mp4@720-840" ...
 #
 # !a-b leaves those seconds out (kept for validation); @a-b takes only them.
 # Anime holds drawings for 2 or 3 frames: frames are first grouped into drawings. A sample is made of three

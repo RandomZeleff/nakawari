@@ -3,7 +3,7 @@
 # NeuFlow v2 motion on the right.
 # PyTorch preview with the RIFE of GMFSS union (the Studio uses its lite RIFE).
 #
-#   <python> -I -B tools/gmfss/preview.py --drba <DRBA> --ck <last.pt> --video v.mp4 --out cmp.mp4 [--seconds 5]
+#   <python> -I -B tools/nakawari/preview.py --drba <DRBA> --ck <last.pt> --video v.mp4 --out cmp.mp4 [--seconds 5]
 #
 # The window with the most motion between --from and --to is picked. Needs ffmpeg.
 import os, sys, argparse, subprocess, shutil, tempfile
