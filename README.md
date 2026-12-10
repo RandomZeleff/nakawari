@@ -34,7 +34,7 @@ les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et le
   `weights/train_log_gmfss_union`.
 - Serveur local à la racine : `python -m http.server 8123 --bind 127.0.0.1`.
 - Chrome avec WebGPU et `shader-f16` (le panneau navigateur intégré n'a pas WebGPU).
-- Hors navigateur : `npm install --ignore-scripts webgpu` dans un dossier à part, copier `C:\Windows\System32ulkan-1.dll`
+- Hors navigateur : `npm install --ignore-scripts webgpu` dans un dossier à part, copier `C:/Windows/System32/vulkan-1.dll`
   à côté de `dist/win32-x64/dawn.node` (sinon Dawn n'arrive pas à charger Vulkan, erreur 87), puis
   `node native/gemm.mjs <ce dossier>`.
 
