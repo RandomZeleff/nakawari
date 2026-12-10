@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 550" width="1000" height="550" role="img" aria-label="How Nakawari draws an in-between frame" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+<title>How Nakawari draws an in-between frame</title>
+<rect width="1000" height="550" rx="18" fill="#0e1024"/>
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a9a6c4"/></marker></defs>
+<text x="30" y="44" font-size="22" fill="#f5f3fa" font-weight="700" text-anchor="start">How Nakawari draws an in-between frame</text>
+<rect x="30" y="110" width="120" height="76" rx="8" fill="#171a36" stroke="#f5f3fa" stroke-width="2"/>
+<text x="90" y="144" font-size="17" fill="#f5f3fa" font-weight="700" text-anchor="middle">Frame A</text>
+<text x="90" y="166" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="middle">key drawing</text>
+<rect x="30" y="300" width="120" height="76" rx="8" fill="#171a36" stroke="#f5f3fa" stroke-width="2"/>
+<text x="90" y="334" font-size="17" fill="#f5f3fa" font-weight="700" text-anchor="middle">Frame B</text>
+<text x="90" y="356" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="middle">key drawing</text>
+<rect x="190" y="76" width="370" height="330" rx="12" fill="none" stroke="#b9a2ff" stroke-width="1.5" stroke-dasharray="6 6"/>
+<text x="206" y="100" font-size="14" fill="#b9a2ff" font-weight="700" text-anchor="start">Once per pair of drawings</text>
+<rect x="210" y="116" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="226" y="144" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">FeatureNet</text>
+<text x="226" y="166" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">multi-scale features of A and B</text>
+<rect x="210" y="204" width="330" height="66" rx="8" fill="#171a36" stroke="#7dd3fc" stroke-width="2"/>
+<text x="226" y="232" font-size="16" fill="#7dd3fc" font-weight="700" text-anchor="start">NeuFlow v2 motion</text>
+<text x="226" y="254" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">A→B and B→A · replaces GMFlow, 12× faster</text>
+<rect x="210" y="292" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="226" y="320" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">MetricNet</text>
+<text x="226" y="342" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">who is in front (occlusion weights)</text>
+<text x="375" y="396" font-size="13" fill="#b9a2ff" font-weight="600" text-anchor="middle">≈ 75 ms per pair</text>
+<line x1="150" y1="148" x2="206" y2="180" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<line x1="150" y1="338" x2="206" y2="300" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="600" y="76" width="370" height="330" rx="12" fill="none" stroke="#ff8fb8" stroke-width="1.5" stroke-dasharray="6 6"/>
+<text x="616" y="100" font-size="14" fill="#ff8fb8" font-weight="700" text-anchor="start">For every in-between time t</text>
+<rect x="620" y="116" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="636" y="144" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">Forward splatting to t</text>
+<text x="636" y="166" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">both frames pushed along the motion</text>
+<line x1="785" y1="182" x2="785" y2="202" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="620" y="204" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="636" y="232" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">RIFE 4.25 lite guide</text>
+<text x="636" y="254" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">a cheap half-resolution in-between</text>
+<line x1="785" y1="270" x2="785" y2="290" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="620" y="292" width="330" height="66" rx="8" fill="#171a36" stroke="#ff8fb8" stroke-width="2"/>
+<text x="636" y="320" font-size="16" fill="#ff8fb8" font-weight="700" text-anchor="start">Light fusion (GridNet 20/40/64)</text>
+<text x="636" y="342" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">7.8× less compute · only on hard tiles</text>
+<text x="785" y="396" font-size="13" fill="#ff8fb8" font-weight="600" text-anchor="middle">≈ 41 ms per in-between</text>
+<line x1="560" y1="240" x2="598" y2="240" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="680" y="432" width="210" height="56" rx="8" fill="#171a36" stroke="#ff8fb8" stroke-width="2"/>
+<text x="785" y="466" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="middle">In-between at t</text>
+<line x1="785" y1="406" x2="785" y2="430" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<text x="30" y="526" font-size="12.5" fill="#a9a6c4" font-weight="400" text-anchor="start">1920×1152, f16, RTX 4060, WebGPU in Chrome. Anime is drawn on 2s and 3s: ≈ 8 pairs feed ≈ 56 in-betweens per second at 60 fps.</text>
+</svg>

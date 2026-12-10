@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 360" width="1000" height="360" role="img" aria-label="Meilleur et moins cher que le modèle dont il vient" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+<title>Meilleur et moins cher que le modèle dont il vient</title>
+<rect width="1000" height="360" rx="18" fill="#0e1024"/>
+<text x="30" y="44" font-size="22" fill="#f5f3fa" font-weight="700" text-anchor="start">Meilleur et moins cher que le modèle dont il vient</text>
+<text x="30" y="84" font-size="14" fill="#a9a6c4" font-weight="400" text-anchor="start">Qualité : PSNR sur 63 triplets d’anime (dB, plus haut = mieux)</text>
+<text x="30" y="126" font-size="14" fill="#f5f3fa" font-weight="400" text-anchor="start">RIFE 4.25 lite</text>
+<rect x="200" y="110" width="82.1" height="24" rx="4" fill="#a9a6c4" opacity="0.75"/>
+<text x="290.14285714285705" y="127" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">19,15</text>
+<text x="30" y="172" font-size="14" fill="#f5f3fa" font-weight="400" text-anchor="start">GMFSS (d’origine)</text>
+<rect x="200" y="156" width="190.0" height="24" rx="4" fill="#b9a2ff" opacity="0.75"/>
+<text x="398.0" y="173" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">20,66</text>
+<text x="30" y="218" font-size="14" fill="#f5f3fa" font-weight="400" text-anchor="start">Première fusion allégée</text>
+<rect x="200" y="202" width="191.4" height="24" rx="4" fill="#b9a2ff" opacity="0.75"/>
+<text x="399.42857142857144" y="219" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">20,68</text>
+<text x="30" y="264" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">Nakawari</text>
+<rect x="200" y="248" width="230.0" height="24" rx="4" fill="#ff8fb8" opacity="1"/>
+<text x="437.9999999999999" y="265" font-size="14" fill="#ff8fb8" font-weight="700" text-anchor="start">21,22</text>
+<text x="200" y="300" font-size="12" fill="#a9a6c4" font-weight="400" text-anchor="start">l’axe commence à 18 dB</text>
+<text x="530" y="84" font-size="14" fill="#a9a6c4" font-weight="400" text-anchor="start">Coût par image ajoutée (ms, plus bas = mieux)</text>
+<text x="530" y="126" font-size="14" fill="#f5f3fa" font-weight="400" text-anchor="start">GMFSS (d’origine)</text>
+<rect x="710" y="110" width="220.0" height="24" rx="4" fill="#b9a2ff" opacity="0.75"/>
+<text x="938.0" y="127" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">267 ms</text>
+<text x="530" y="172" font-size="14" fill="#f5f3fa" font-weight="400" text-anchor="start">Première fusion allégée</text>
+<rect x="710" y="156" width="66.7" height="24" rx="4" fill="#b9a2ff" opacity="0.75"/>
+<text x="784.7415730337078" y="173" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">81 ms</text>
+<text x="530" y="218" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">Nakawari</text>
+<rect x="710" y="202" width="33.8" height="24" rx="4" fill="#ff8fb8" opacity="1"/>
+<text x="751.7827715355805" y="219" font-size="14" fill="#ff8fb8" font-weight="700" text-anchor="start">41 ms</text>
+<text x="30" y="336" font-size="12.5" fill="#a9a6c4" font-weight="400" text-anchor="start">Mêmes 63 triplets de référence tirés d’épisodes d’anime (l’image du milieu est cachée puis prédite). 1920×1152, f16, RTX 4060, WebGPU.</text>
+</svg>

@@ -1,4 +1,4 @@
-//! Rejoue en natif les calculs d'un rendu du Studio (journal ?trace=1 de upscaler-extension/test/studio.js) :
+//! Rejoue en natif les calculs d'un rendu du Studio (journal ?trace=1 du Studio de Kira, test/studio.js) :
 //! même suite de paires et d'images intermédiaires, sur les mêmes images (ffmpeg, réduites à la définition de travail).
 //! Réseaux sur TensorRT for RTX (ONNX de tools/nakawari/native_graph.py : pair, rife, fuse), splatting par un noyau
 //! CUDA compilé à l'exécution (NVRTC) : TensorRT n'a pas l'addition par dispersion. Toutes les données restent sur la

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 370" width="1000" height="370" role="img" aria-label="10 secondes d’anime en 60 i/s : de 3 minutes à 25 secondes" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+<title>10 secondes d’anime en 60 i/s : de 3 minutes à 25 secondes</title>
+<rect width="1000" height="370" rx="18" fill="#0e1024"/>
+<text x="30" y="44" font-size="22" fill="#f5f3fa" font-weight="700" text-anchor="start">10 secondes d’anime en 60 i/s : de 3 minutes à 25 secondes</text>
+<text x="30" y="70" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">Kira Studio dans Chrome : source 1080p vers 4K 60 i/s, RTX 4060 (mesures de différents jours, décembre 2026)</text>
+<text x="30" y="114" font-size="14" fill="#f5f3fa" font-weight="400" text-anchor="start">GMFSS, port WebGPU direct</text>
+<rect x="360" y="98" width="520.0" height="24" rx="4" fill="#a9a6c4" opacity="0.7"/>
+<text x="888.0" y="115" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">174 s</text>
+<text x="30" y="160" font-size="14" fill="#f5f3fa" font-weight="400" text-anchor="start">Première fusion allégée (slim3)</text>
+<rect x="360" y="144" width="243.6" height="24" rx="4" fill="#b9a2ff" opacity="0.7"/>
+<text x="611.5632183908046" y="161" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">81,5 s</text>
+<text x="30" y="206" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">Nakawari : NeuFlow v2 + fusion sélective</text>
+<rect x="360" y="190" width="124.9" height="24" rx="4" fill="#ff8fb8" opacity="1"/>
+<text x="492.91954022988506" y="207" font-size="14" fill="#ff8fb8" font-weight="700" text-anchor="start">41,8 s</text>
+<text x="30" y="252" font-size="14" fill="#f5f3fa" font-weight="700" text-anchor="start">… en travaillant en 720p, puis Anime4K en 4K</text>
+<rect x="360" y="236" width="75.9" height="24" rx="4" fill="#ff8fb8" opacity="1"/>
+<text x="443.9080459770115" y="253" font-size="14" fill="#ff8fb8" font-weight="700" text-anchor="start">25,4 s</text>
+<line x1="30" y1="290" x2="970" y2="290" stroke="#2a2e55"/>
+<text x="30" y="318" font-size="14" fill="#a9a6c4" font-weight="400" text-anchor="start">Application native du labo (Rust + TensorRT for RTX + CUDA), interpolation seule, même rendu :</text>
+<text x="30" y="344" font-size="15" fill="#7dd3fc" font-weight="700" text-anchor="start">Chrome ≈ 21 s → natif 13,0 s (paire 83 → 22,5 ms)</text>
+</svg>

@@ -1,6 +1,6 @@
 // Fluidité, moteur RIFE : réseau d'interpolation RIFE 4.25 « lite » (Practical-RIFE, hzwer, licence MIT :
-// third_party/rife/LICENSE), réécrit en shaders de calcul WebGPU (aucune bibliothèque d'inférence).
-// FICHIER GÉNÉRÉ par tools/rife/build.js : modifier tools/rife/rifewg.js (noyaux) ou tools/rife/tail.js.
+// THIRD_PARTY_NOTICES.md), réécrit en shaders de calcul WebGPU (aucune bibliothèque d'inférence).
+// Fichier généré dans le dépôt de Kira (tools/rife/build.js), copié ici tel quel.
 // Poids : models/rife425_lite.bin (f16), placés pour ces shaders par tools/rife/pack.py (voir
 // models/rife425_lite.json) ; résultats identiques à PyTorch (écart ~1e-6 en f32, ~6e-5 sur l'image en f16).
 //

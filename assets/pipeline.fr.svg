@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 550" width="1000" height="550" role="img" aria-label="Comment Nakawari dessine une image intermédiaire" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+<title>Comment Nakawari dessine une image intermédiaire</title>
+<rect width="1000" height="550" rx="18" fill="#0e1024"/>
+<defs><marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a9a6c4"/></marker></defs>
+<text x="30" y="44" font-size="22" fill="#f5f3fa" font-weight="700" text-anchor="start">Comment Nakawari dessine une image intermédiaire</text>
+<rect x="30" y="110" width="120" height="76" rx="8" fill="#171a36" stroke="#f5f3fa" stroke-width="2"/>
+<text x="90" y="144" font-size="17" fill="#f5f3fa" font-weight="700" text-anchor="middle">Image A</text>
+<text x="90" y="166" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="middle">dessin clé</text>
+<rect x="30" y="300" width="120" height="76" rx="8" fill="#171a36" stroke="#f5f3fa" stroke-width="2"/>
+<text x="90" y="334" font-size="17" fill="#f5f3fa" font-weight="700" text-anchor="middle">Image B</text>
+<text x="90" y="356" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="middle">dessin clé</text>
+<rect x="190" y="76" width="370" height="330" rx="12" fill="none" stroke="#b9a2ff" stroke-width="1.5" stroke-dasharray="6 6"/>
+<text x="206" y="100" font-size="14" fill="#b9a2ff" font-weight="700" text-anchor="start">Une fois par paire de dessins</text>
+<rect x="210" y="116" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="226" y="144" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">FeatureNet</text>
+<text x="226" y="166" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">caractéristiques de A et B à plusieurs échelles</text>
+<rect x="210" y="204" width="330" height="66" rx="8" fill="#171a36" stroke="#7dd3fc" stroke-width="2"/>
+<text x="226" y="232" font-size="16" fill="#7dd3fc" font-weight="700" text-anchor="start">Mouvement NeuFlow v2</text>
+<text x="226" y="254" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">A→B et B→A · remplace GMFlow, 12× plus rapide</text>
+<rect x="210" y="292" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="226" y="320" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">MetricNet</text>
+<text x="226" y="342" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">qui passe devant (poids d’occlusion)</text>
+<text x="375" y="396" font-size="13" fill="#b9a2ff" font-weight="600" text-anchor="middle">≈ 75 ms par paire</text>
+<line x1="150" y1="148" x2="206" y2="180" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<line x1="150" y1="338" x2="206" y2="300" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="600" y="76" width="370" height="330" rx="12" fill="none" stroke="#ff8fb8" stroke-width="1.5" stroke-dasharray="6 6"/>
+<text x="616" y="100" font-size="14" fill="#ff8fb8" font-weight="700" text-anchor="start">Pour chaque instant intermédiaire t</text>
+<rect x="620" y="116" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="636" y="144" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">Splatting vers t</text>
+<text x="636" y="166" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">les deux images poussées le long du mouvement</text>
+<line x1="785" y1="182" x2="785" y2="202" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="620" y="204" width="330" height="66" rx="8" fill="#171a36" stroke="#2a2e55" stroke-width="1.5"/>
+<text x="636" y="232" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="start">Guide RIFE 4.25 lite</text>
+<text x="636" y="254" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">une image intermédiaire bon marché, demi-taille</text>
+<line x1="785" y1="270" x2="785" y2="290" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="620" y="292" width="330" height="66" rx="8" fill="#171a36" stroke="#ff8fb8" stroke-width="2"/>
+<text x="636" y="320" font-size="16" fill="#ff8fb8" font-weight="700" text-anchor="start">Fusion allégée (GridNet 20/40/64)</text>
+<text x="636" y="342" font-size="13" fill="#a9a6c4" font-weight="400" text-anchor="start">7,8× moins de calcul · tuiles difficiles seulement</text>
+<text x="785" y="396" font-size="13" fill="#ff8fb8" font-weight="600" text-anchor="middle">≈ 41 ms par image ajoutée</text>
+<line x1="560" y1="240" x2="598" y2="240" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<rect x="680" y="432" width="210" height="56" rx="8" fill="#171a36" stroke="#ff8fb8" stroke-width="2"/>
+<text x="785" y="466" font-size="16" fill="#f5f3fa" font-weight="700" text-anchor="middle">Image au temps t</text>
+<line x1="785" y1="406" x2="785" y2="430" stroke="#a9a6c4" stroke-width="2" marker-end="url(#head)"/>
+<text x="30" y="526" font-size="12.5" fill="#a9a6c4" font-weight="400" text-anchor="start">1920×1152, f16, RTX 4060, WebGPU dans Chrome. L’anime est dessiné en 2 et en 3 : ≈ 8 paires donnent ≈ 56 images ajoutées par seconde à 60 i/s.</text>
+</svg>

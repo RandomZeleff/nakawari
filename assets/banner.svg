@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 260" width="900" height="260" role="img" aria-label="Nakawari" font-family="Segoe UI, Helvetica Neue, Helvetica, Arial, sans-serif">
+<title>Nakawari</title>
+<rect width="900" height="260" rx="18" fill="#0e1024"/>
+<g transform="translate(56 46) scale(1.25)">
+<path d="M26 94 Q64 6 102 94" fill="none" stroke="#7dd3fc" stroke-width="2.5" stroke-dasharray="3 6" stroke-linecap="round" opacity="0.6"/>
+<line x1="22" y1="114" x2="106" y2="114" stroke="#a9a6c4" stroke-width="2.5" stroke-linecap="round" opacity="0.7"/>
+<line x1="26" y1="109.0" x2="26" y2="119.0" stroke="#f5f3fa" stroke-width="2.5" stroke-linecap="round"/>
+<line x1="45" y1="111.0" x2="45" y2="117.0" stroke="#a9a6c4" stroke-width="2.5" stroke-linecap="round"/>
+<line x1="64" y1="110.0" x2="64" y2="118.0" stroke="#f5f3fa" stroke-width="2.5" stroke-linecap="round"/>
+<line x1="83" y1="111.0" x2="83" y2="117.0" stroke="#a9a6c4" stroke-width="2.5" stroke-linecap="round"/>
+<line x1="102" y1="109.0" x2="102" y2="119.0" stroke="#f5f3fa" stroke-width="2.5" stroke-linecap="round"/>
+<circle cx="45" cy="61" r="7.5" fill="#7dd3fc" opacity="0.85"/>
+<circle cx="83" cy="61" r="7.5" fill="#7dd3fc" opacity="0.85"/>
+<circle cx="64" cy="50" r="11" fill="#ff8fb8"/>
+<circle cx="26" cy="94" r="11" fill="#0e1024" stroke="#f5f3fa" stroke-width="4"/>
+<circle cx="102" cy="94" r="11" fill="#0e1024" stroke="#f5f3fa" stroke-width="4"/>
+</g>
+<text x="250" y="150" font-size="84" fill="#f5f3fa" font-weight="700" text-anchor="start">Nakawari</text>
+<text x="640" y="150" font-size="52" fill="#ff8fb8" font-weight="700" text-anchor="start" font-family="Yu Gothic, Hiragino Sans, Noto Sans JP, Meiryo, sans-serif">中割り</text>
+<text x="254" y="196" font-size="22" fill="#a9a6c4" font-weight="400" text-anchor="start">anime frame interpolation · WebGPU</text>
+</svg>
