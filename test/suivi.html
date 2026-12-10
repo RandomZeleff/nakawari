@@ -3,7 +3,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Kira : suivi de l'entraînement</title>
-<!-- Relit le journal de tools/nakawari/train.py toutes les 5 s. ?run=<nom> (défaut essai6), ?iters=<total> (défaut 20000) -->
+<!-- Relit le journal de tools/nakawari/train.py toutes les 5 s. ?run=<nom> (défaut essai6), ?iters=<total> (défaut 10000) -->
 <style>
   :root { --bg: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e; --muted: #898781; --grid: #e1e0d9; --axis: #c3c2b7; --line: #2a78d6; --edge: rgba(11,11,11,.1); }
   @media (prefers-color-scheme: dark) {
@@ -55,7 +55,7 @@
 <script>
 const q = new URLSearchParams(location.search);
 const LOG = `../tools/.cache/gmfss-train/${q.get('run') || 'essai6'}/train.log`;
-const TOTAL = Number(q.get('iters')) || 20000;
+const TOTAL = Number(q.get('iters')) || 10000;
 // repères : la fusion d'origine avec le même mouvement (lue dans le journal), GMFSS d'origine (GMFlow), RIFE
 const BASE_REFS = [[20.663, 'GMFSS d’origine 20,66'], [19.15, 'RIFE actuel 19,15']];
 let REFS = BASE_REFS;
