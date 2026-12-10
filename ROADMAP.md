@@ -213,6 +213,11 @@ essai5 gagne un peu partout et devient la base. Mais sa MetricNet, apprise pour 
 la composition du moteur (fusion sur les tuiles choisies, mélange pleine taille ailleurs, RIFE dans les trous). La fusion
 n'apprend plus que là où elle sert ; la MetricNet reçoit l'erreur du mélange. Depuis essai5, 10 000 pas, lr 5e-5.
 Le journal donne en plus la part de tuiles fusionnées ; « bench student » y est la note de la composition.
+Résultat (10 000 pas) : banc 21,229 → 21,211, combats 13,413 → 13,410, écarts à l'original 20,43 → 20,12 et
+22,37 → 22,22. Aucun gain en dB, plateau dès le départ comme essai5 : **essai5 reste la base**. Sur les combats, la
+fusion n'apporte que ~0,1 dB au simple mélange (13,30 → 13,42) : la limite est le mouvement (NeuFlow, appris sur
+Sintel / FlyingThings), pas la fusion. Prochain levier : affiner NeuFlow sur de l'anime, avec de nouveaux épisodes
+d'action (entraînement + banc de combats plus large que 2 épisodes).
 
 **Noms, 10/12** : le code ne s'appelle plus GMFSS. `engine/nakawari.js` (classes `Nakawari`, `NakawariSynth`),
 `engine/nakawari-ops.js` (`NakawariGraph`), `native/check.mjs`, `test/nakawari.html`, `test/suivi.html`, globales
