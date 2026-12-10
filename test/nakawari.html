@@ -1,14 +1,14 @@
 <!doctype html>
 <meta charset="utf-8" />
-<title>Kira Studio : GMFSS WebGPU contre PyTorch</title>
-<!-- Compare chaque étape du portage aux valeurs de tools/gmfss/export.py. Paramètres : ?half=0|1, ?size=WxH (chrono seul) -->
+<title>Nakawari : WebGPU contre PyTorch</title>
+<!-- Compare chaque étape du portage aux valeurs de tools/nakawari/export.py. Paramètres : ?half=0|1, ?size=WxH (chrono seul) -->
 <pre id="log"></pre>
-<script src="studio-gmfss-wg.js"></script>
-<script src="studio-gmfss.js"></script>
+<script src="../engine/nakawari-ops.js"></script>
+<script src="../engine/nakawari.js"></script>
 <script type="module">
 const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
 const q = new URLSearchParams(location.search);
-const DIR = `../tools/.cache/${q.get('dir') || 'gmfss'}/`;
+const DIR = `../tools/.cache/${q.get('dir') || 'nakawari-neuflow'}/`;
 const bin = async (f) => (await fetch(DIR + f)).arrayBuffer();
 
 async function main() {
@@ -18,7 +18,7 @@ async function main() {
   const maxComputeWorkgroupStorageSize = Math.min(adapterWS, Number(q.get('ws')) || 32768);
   const device = await adapter.requestDevice({ requiredFeatures, requiredLimits: { maxStorageBufferBindingSize, maxBufferSize, maxComputeWorkgroupStorageSize } });
   // ?tune={"PX":4,"G":2,"CB":4} : forme des groupes de threads des convolutions
-  globalThis.GMFSS_TUNE = JSON.parse(q.get('tune') || '{}');
+  globalThis.NAKAWARI_TUNE = JSON.parse(q.get('tune') || '{}');
   log(`mémoire de groupe : ${maxComputeWorkgroupStorageSize} (carte : ${adapterWS}), sous-groupes : ${adapter.features.has('subgroups')}`);
   const errors = [];
   device.onuncapturederror = (e) => { if (errors.length < 4) { errors.push(e); log('ERREUR GPU : ' + e.error.message.slice(0, 900)); } };
@@ -29,7 +29,7 @@ async function main() {
   const ref = size ? { t: 0.5 } : await (await fetch(DIR + 'ref.json')).json();
   const [W, H] = size ? size.split('x').map(Number) : [ref.width, ref.height];
   // ?profile=1 : chaque passe porte le nom de l'opération qui l'a créée, pour le chronométrage détaillé
-  const proto = UPS.GmfssGraph.prototype;
+  const proto = UPS.NakawariGraph.prototype;
   if (q.has('profile')) {
     for (const m of ['conv', 'convT', 'elt', 'instanceNorm', 'layerNorm', 'attention', 'localCorr', 'localProp', 'resize', 'warp', 'convex', 'metricInput', 'splatLink', 'splatGather', 'shuffle']) {
       const f = proto[m];
@@ -47,7 +47,7 @@ async function main() {
       };
     }
   }
-  const net = new UPS.Gmfss(device, weights, manifest, { half, keep: !size && !q.has('chain'), flowArea: Number(q.get('flow')) || undefined });
+  const net = new UPS.Nakawari(device, weights, manifest, { half, keep: !size && !q.has('chain'), flowArea: Number(q.get('flow')) || undefined });
   net.setSize(W, H);
   const c0 = performance.now();
   await net.compile();
@@ -77,7 +77,7 @@ async function main() {
     await rb.mapAsync(GPUMapMode.READ);
     const raw = rb.getMappedRange().slice(0);
     rb.destroy();
-    return t.half ? UPS.Gmfss.h2f(new Uint16Array(raw)) : new Float32Array(raw);
+    return t.half ? UPS.Nakawari.h2f(new Uint16Array(raw)) : new Float32Array(raw);
   };
 
   if (!size) {

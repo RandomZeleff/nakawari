@@ -1,7 +1,7 @@
-// Studio : noyaux WebGPU de GMFSS (réseau dans studio-gmfss.js).
+// Nakawari : noyaux WebGPU et graphe de calcul (le réseau est dans nakawari.js).
 //
 // Tenseurs : tampons « plans » de vec4 : indice = plan * (W*H) + y * W + x, un plan = 4 canaux (comme src/rife.js).
-// Un GmfssGraph enregistre une suite de passes de calcul : chaque opération renvoie son tenseur de sortie, et
+// Un NakawariGraph enregistre une suite de passes de calcul : chaque opération renvoie son tenseur de sortie, et
 // free() rend un tampon temporaire à la réserve pour la suite (jamais avant que l'opération qui le lit soit enregistrée).
 // Types : « half » = f16 sur le GPU (caractéristiques), sinon f32 (mouvements, coordonnées, métriques).
 (() => {
@@ -724,7 +724,7 @@ ${MAIN} {
 }
 `;
 
-  // ---- fusion sélective (tools/gmfss/selective.py) ----
+  // ---- fusion sélective (tools/nakawari/selective.py) ----
   // Score d'une tuile de 64 px : désaccord entre les deux images déplacées en pleine taille (moyenne des 3 canaux,
   // 1 là où l'une a un trou), moyenné par blocs de 8 px, maximum sur la tuile. Un groupe par tuile.
   const tileScoreWGSL = (h) => `${h ? 'enable f16;' : ''}
@@ -826,13 +826,13 @@ ${MAIN} {
 }
 `;
 
-  class GmfssGraph {
+  class NakawariGraph {
     // wbuf : poids sur le GPU (vec4h si half, sinon vec4f) ; layers : manifeste de l'export
     constructor(device, wbuf, layers, half) {
       this.device = device; this.wbuf = wbuf; this.L = layers; this.half = half;
       this.pipes = new Map(); this.pool = []; this.buffers = []; this.ops = null; this.keep = false; this.taps = {}; this.zone = null;
       this.maxWS = device.limits.maxComputeWorkgroupStorageSize; // mémoire de groupe disponible
-      this.tune = globalThis.GMFSS_TUNE || {}; // banc : formes des groupes imposées
+      this.tune = globalThis.NAKAWARI_TUNE || {}; // banc : formes des groupes imposées
       this.gl = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
     }
     destroy() { this.buffers.forEach((b) => b.destroy()); this.buffers = []; this.pool = []; this.gl.destroy(); }
@@ -887,7 +887,7 @@ ${MAIN} {
       this.device.queue.writeBuffer(b, 0, dv.buffer);
       return b;
     }
-    // stage : étape du réseau en cours d'enregistrement (chronométrage par étape, test/gmfss.html?profile=1)
+    // stage : étape du réseau en cours d'enregistrement (chronométrage par étape, test/nakawari.html?profile=1)
     add(code, bufs, x, y, z = 1) { this.ops.push({ code, bufs, wg: [x, y, z], stage: this.stage }); }
     // enregistre les opérations de « build » dans une liste rejouable
     record(build) {
@@ -909,7 +909,7 @@ ${MAIN} {
       const outW = Math.floor((x.w + 2 * pad - k) / S) + 1, outH = Math.floor((x.h + 2 * pad - k) / S) + 1;
       const out = this.alloc(l.cout, outW, outH, full);
       const bpe = this.half ? 8 : 16;
-      // formes mesurées sur RTX 4060 (test/gmfss.html?profile=1&tune=…) : 16 groupes de sortie en 1 x 1, 4 pixels par thread en 3 x 3
+      // formes mesurées sur RTX 4060 (test/nakawari.html?profile=1&tune=…) : 16 groupes de sortie en 1 x 1, 4 pixels par thread en 3 x 3
       const best = k === 1 ? { PX: 2, G: 16, CB: 4 } : { PX: 4, G: 4, CB: 2 };
       let { PX, G, CB } = { ...best, ...this.tune['k' + k] };
       if (k > 3 || outW < 16) PX = 1;
@@ -993,11 +993,11 @@ ${MAIN} {
       const wx = q.w / splits, wy = q.h / splits;
       const out = this.alloc(v.c, q.w, q.h, full ?? !v.half);
       const mh = q.half && k.half && v.half; // clés et valeurs gardées en f16 en mémoire de groupe : blocs deux fois plus longs
-      // cœurs tensoriels quand le GPU les expose (hors navigateur : dawn.node + Vulkan) ; GMFSS_TENSOR = false : banc
+      // cœurs tensoriels quand le GPU les expose (hors navigateur : dawn.node + Vulkan) ; NAKAWARI_TENSOR = false : banc
       // mémoire de groupe du noyau sur matrices (voir attnMatWGSL) : à défaut, noyau classique
       const KC = q.planes * 4, VC16 = Math.ceil((v.planes * 4) / 16) * 16;
       const matBytes = Math.max(64 * KC, 32 * KC + 32 * VC16 + 2048) * 2 + 4 * 16 * 32 * 4;
-      if (mh && KC % 16 === 0 && matBytes <= this.maxWS && this.device.features.has('chromium-experimental-subgroup-matrix') && globalThis.GMFSS_TENSOR !== false) {
+      if (mh && KC % 16 === 0 && matBytes <= this.maxWS && this.device.features.has('chromium-experimental-subgroup-matrix') && globalThis.NAKAWARI_TENSOR !== false) {
         const u = this.uniform([q.w, q.h, wx, wy, shift ? wx >> 1 : 0, shift ? wy >> 1 : 0, { f: 1 / Math.sqrt(q.planes * 4) }, 0], 32);
         this.add(attnMatWGSL({ KP: q.planes, VP: v.planes, dh: out.half }), [q.buf, k.buf, v.buf, out.buf, u], Math.ceil((wx * wy) / 64), splits * splits);
         this.ops[this.ops.length - 1].attn = `${q.w}x${q.h}/${splits}`;
@@ -1108,5 +1108,5 @@ ${MAIN} {
     }
   }
 
-  UPS.GmfssGraph = GmfssGraph;
+  UPS.NakawariGraph = NakawariGraph;
 })();

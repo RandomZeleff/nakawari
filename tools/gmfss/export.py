@@ -1,4 +1,5 @@
-# Export the GMFSS union weights and PyTorch reference tensors for the Studio's WebGPU port (test/studio-gmfss*.js).
+# Export des poids de Nakawari (f16, pour engine/nakawari*.js) et des tenseurs de référence PyTorch. Le point de départ
+# reste GMFSS union (DRBA), éventuellement avec le mouvement NeuFlow v2 (--neuflow) et une fusion apprise (--fusion).
 #
 #   <python with torch> -I tools/gmfss/export.py --drba <DRBA checkout> [--pair a.png b.png]
 #

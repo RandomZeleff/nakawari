@@ -1,9 +1,9 @@
-# Références PyTorch de la fusion sélective pour native/gmfss-node.mjs --select : à partir des tenseurs d'un export
+# Références PyTorch de la fusion sélective pour native/check.mjs --select : à partir des tenseurs d'un export
 # (img0, img1, flow01, flow10, metric0, metric1, rife, out, t), écrit dans <export>/ref :
 #   sel_score : score des tuiles de 64 px ; sel_blend : mélange seul (aucune tuile fusionnée) ;
 #   sel_out : image composée au seuil donné (fusion complète de l'export sur les tuiles choisies).
 #
-#   <DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/selective_ref.py tools/.cache/gmfss-neuflow [--threshold 0.12]
+#   <DRBA>/.venv/Scripts/python.exe -I -B tools/nakawari/selective_ref.py tools/.cache/nakawari-neuflow [--threshold 0.12]
 import os, sys, json, argparse
 sys.dont_write_bytecode = True
 import numpy as np, torch, torch.nn.functional as F

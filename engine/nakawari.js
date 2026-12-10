@@ -1,7 +1,9 @@
-// Studio : GMFSS « union » (GMFlow + MetricNet + FeatureNet + GridNet, d'après GMFSS_Fortuna / DRBA) en WebGPU.
+// Nakawari : interpolation d'images d'anime en WebGPU. Dérivé de GMFSS « union » (GMFSS_Fortuna / DRBA, MIT) :
+// même chaîne mouvement → MetricNet → caractéristiques → splatting → fusion, avec le mouvement de NeuFlow v2 (ou
+// GMFlow pour les anciens exports), une fusion allégée apprise par distillation et la fusion sélective.
 // La branche RIFE de l'original (4.26 lourd) est remplacée par le RIFE 4.25 lite que le Studio embarque déjà : à
 // l'appelant de remplir le tenseur « rife » (image intermédiaire à demi-taille) avant la synthèse.
-// Poids : tools/gmfss/export.py. Noyaux : studio-gmfss-wg.js. Comparaison avec PyTorch : test/gmfss.html.
+// Poids : tools/nakawari/export.py. Noyaux : nakawari-ops.js. Comparaison avec PyTorch : native/check.mjs, test/nakawari.html.
 //
 // Deux listes de passes : « pair » (une fois par paire d'images : caractéristiques, mouvement dans les deux sens,
 // métriques) puis « synth » (une fois par image intermédiaire, au temps t).
@@ -13,9 +15,9 @@
   // celle d'une source 720p ; les caractéristiques et la fusion restent à la taille de la source.
   const FLOW_AREA = 640 * 384;
 
-  class Gmfss {
+  class Nakawari {
     // weights : ArrayBuffer f16 de l'export ; manifest : weights.json ; half : calcul en f16 (shader-f16)
-    // select : seuil de la fusion sélective (tools/gmfss/selective.py) ; absent = fusion sur toute l'image
+    // select : seuil de la fusion sélective (tools/nakawari/selective.py) ; absent = fusion sur toute l'image
     constructor(device, weights, manifest, { half = device.features.has('shader-f16'), keep = false, flowArea = FLOW_AREA, select = null } = {}) {
       this.device = device; this.half = half; this.keep = keep; this.flowArea = flowArea; this.select = select;
       let data = weights;
@@ -23,7 +25,7 @@
       this.wbuf = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
       device.queue.writeBuffer(this.wbuf, 0, data);
       this.layers = { ...manifest.layers };
-      this.neuflow = manifest.flow === 'neuflow'; // NeuFlow v2 à la place de GMFlow (tools/gmfss/export.py --neuflow)
+      this.neuflow = manifest.flow === 'neuflow'; // NeuFlow v2 à la place de GMFlow (tools/nakawari/export.py --neuflow)
       if (!this.neuflow) this.layers['flow.backbone.trident_conv@2'] = { ...this.layers['flow.backbone.trident_conv'], stride: 2 };
       this.g = null;
     }
@@ -31,9 +33,9 @@
 
     // taille des images (multiple de 128)
     setSize(W, H) {
-      if (W % 128 || H % 128) throw new Error('GMFSS : taille multiple de 128');
+      if (W % 128 || H % 128) throw new Error('Nakawari : taille multiple de 128');
       this.g?.destroy();
-      const g = (this.g = new UPS.GmfssGraph(this.device, this.wbuf, this.layers, this.half));
+      const g = (this.g = new UPS.NakawariGraph(this.device, this.wbuf, this.layers, this.half));
       g.keep = this.keep;
       this.W = W; this.H = H;
       // taille d'entrée du mouvement : au plus la demi-taille, multiple de 64
@@ -503,7 +505,7 @@
 
   // ---- enveloppe « textures » : deux images source -> image intermédiaire au temps t ----
   // Chaque image est d'abord recopiée avec ses bords répétés jusqu'à un multiple de 128 (comme le fait GMFSS), puis
-  // lue par GMFSS (pleine taille) et par le RIFE lite (demi-taille, src/rife.js).
+  // lue par Nakawari (pleine taille) et par le RIFE lite (demi-taille, src/rife.js).
   const padWGSL = `
 @group(0) @binding(0) var src: texture_2d<f32>;
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -534,19 +536,19 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-  // poids chargés une fois par GPU (tools/.cache/gmfss/, voir export.py)
-  UPS.gmfssWeights = async function gmfssWeights(base) {
-    const get = (f) => fetch(base + f).then((r) => (r.ok ? r : Promise.reject(new Error(`GMFSS : ${f} introuvable (${r.status})`))));
+  // poids chargés une fois par GPU (tools/.cache/nakawari-neuflow/, voir export.py)
+  UPS.nakawariWeights = async function nakawariWeights(base) {
+    const get = (f) => fetch(base + f).then((r) => (r.ok ? r : Promise.reject(new Error(`Nakawari : ${f} introuvable (${r.status})`))));
     const [manifest, weights] = await Promise.all([get('weights.json').then((r) => r.json()), get('weights.bin').then((r) => r.arrayBuffer())]);
     return { manifest, weights };
   };
 
-  class GmfssSynth {
+  class NakawariSynth {
     // gpu : UPS.getGPU() ; inW x inH : taille des images source ; format : celui des vues écrites par encodeMid
-    static async create(gpu, inW, inH, { base = '../tools/.cache/gmfss/', format = 'rgba8unorm', flowArea, select = null } = {}) {
-      const [wt, rife] = await Promise.all([UPS.gmfssWeights(base), UPS.rifeWeights(gpu)]);
+    static async create(gpu, inW, inH, { base = '../tools/.cache/nakawari-neuflow/', format = 'rgba8unorm', flowArea, select = null } = {}) {
+      const [wt, rife] = await Promise.all([UPS.nakawariWeights(base), UPS.rifeWeights(gpu)]);
       if (!rife) throw new Error('réseau RIFE indisponible');
-      const synth = new GmfssSynth(gpu, inW, inH, wt, rife, format, flowArea, select);
+      const synth = new NakawariSynth(gpu, inW, inH, wt, rife, format, flowArea, select);
       await synth.net.compile();
       return synth;
     }
@@ -554,13 +556,13 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
       const { device } = gpu;
       const W = Math.ceil(inW / 128) * 128, H = Math.ceil(inH / 128) * 128;
       Object.assign(this, { gpu, device, inW, inH, W, H });
-      this.net = new Gmfss(device, weights, manifest, { half: device.features.has('shader-f16'), flowArea, select });
+      this.net = new Nakawari(device, weights, manifest, { half: device.features.has('shader-f16'), flowArea, select });
       this.net.setSize(W, H);
       this.rife = new UPS.RifeNet(device, rife.wbuf, rife.man, rife.f16);
       this.rife.setSize(W / 2, H / 2, W / 2, H / 2);
       this.rife.srcH = H;
       const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
-      this.padded = [0, 1].map(() => device.createTexture({ label: 'gmfss:pad', size: [W, H], format: 'rgba8unorm', usage }));
+      this.padded = [0, 1].map(() => device.createTexture({ label: 'nakawari:pad', size: [W, H], format: 'rgba8unorm', usage }));
       this.padViews = this.padded.map((t) => t.createView());
       this.frames = [this.rife.frame(), this.rife.frame()];
       const render = (code, fmt) => {
@@ -614,7 +616,7 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     }
   }
 
-  Gmfss.h2f = h2f;
-  UPS.Gmfss = Gmfss;
-  UPS.GmfssSynth = GmfssSynth;
+  Nakawari.h2f = h2f;
+  UPS.Nakawari = Nakawari;
+  UPS.NakawariSynth = NakawariSynth;
 })();

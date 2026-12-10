@@ -3,18 +3,20 @@
 Modèle labo d'interpolation d'images pour l'anime : il dessine les images intermédiaires (中割り, *nakawari*) entre deux
 dessins pour passer un épisode de 24 à 60 i/s, hors ligne, dans le navigateur (WebGPU).
 
-Point de départ : GMFSS « union » (GMFlow + MetricNet + FeatureNet + fusion GridNet, d'après GMFSS_Fortuna / DRBA),
-porté en WebGPU, puis allégé par distillation sur des épisodes d'anime. C'est le moteur de fluidité de Kira Studio ;
-ce dépôt sert à le pousser aussi loin que possible, sans contrainte de compatibilité.
+Nakawari est dérivé de GMFSS « union » (GMFlow + MetricNet + FeatureNet + fusion GridNet, d'après GMFSS_Fortuna / DRBA),
+porté en WebGPU. Il s'en écarte désormais : mouvement NeuFlow v2 à la place de GMFlow, fusion allégée apprise par
+distillation sur des épisodes d'anime, MetricNet réapprise, fusion sélective (la fusion ne travaille que sur les tuiles
+difficiles). C'est le moteur de fluidité de Kira Studio ; ce dépôt sert à le pousser aussi loin que possible, sans
+contrainte de compatibilité. « GMFSS d'origine » désigne dans les mesures le modèle de départ, qui sert aussi de maître.
 
 ## Contenu
 
 | Chemin | Rôle |
 |---|---|
-| `test/studio-gmfss-wg.js` | noyaux WebGPU (convolutions, attention, splatting…) et graphe enregistré |
-| `test/studio-gmfss.js` | le réseau : liste « image » (une fois par image), « paire », « synthèse » (une fois par image ajoutée) |
-| `test/gmfss.html` | banc : comparaison étape par étape avec PyTorch, chrono, profil (`?profile=1` par étape, `=2` par convolution) |
-| `test/gmfss-suivi.html` | tableau de suivi d'un entraînement (`?run=<nom>`) |
+| `engine/nakawari-ops.js` | noyaux WebGPU (convolutions, attention, corrélation, splatting, fusion sélective…) et graphe enregistré |
+| `engine/nakawari.js` | le réseau : liste « image » (une fois par image), « paire », « synthèse » (une fois par image ajoutée) |
+| `test/nakawari.html` | banc : comparaison étape par étape avec PyTorch, chrono, profil (`?profile=1` par étape, `=2` par convolution) |
+| `test/suivi.html` | tableau de suivi d'un entraînement (`?run=<nom>`) |
 | `tools/gmfss/train.py` | entraînement de la fusion allégée (distillation + vraies images du milieu) |
 | `tools/gmfss/student.py` | fusion allégée (mêmes couches que GridNet, largeurs réduites) et élagage |
 | `tools/gmfss/export.py` | export des poids f16 pour le WebGPU (+ tenseurs de référence) |
@@ -25,7 +27,7 @@ ce dépôt sert à le pousser aussi loin que possible, sans contrainte de compat
 | `tools/gmfss/suivi.py` | serveur du tableau de suivi (téléphone) |
 | `native/render.mjs` | **moteur de rendu labo** : vidéo → 60 i/s par Nakawari, ffmpeg + dawn.node (Vulkan, cœurs tensoriels) |
 | `engine/interp.js`, `engine/rife.js` | suivi des dessins tenus et des coupes, RIFE lite : copiés de l'extension (src/) |
-| `native/gmfss-node.mjs` | tout le moteur sous dawn.node : exactitude contre PyTorch, chrono paire / image (`--tensor 0/1`) |
+| `native/check.mjs` | tout le moteur sous dawn.node : exactitude contre PyTorch, chrono paire / image (`--tensor 0/1`, `--select <seuil>`) |
 | `native/probe.mjs`, `native/gemm.mjs` | hors navigateur (dawn.node, Vulkan) : sonde et banc des cœurs tensoriels |
 | `test/tensor-probe.html` | même sonde dans Chrome |
 
@@ -42,14 +44,14 @@ les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et le
   à côté de `dist/win32-x64/dawn.node` (sinon Dawn n'arrive pas à charger Vulkan, erreur 87), puis
   `node native/gemm.mjs <ce dossier>`.
 - Rendu : `tools/.cache/rife/` doit contenir `rife425_lite.json` et `.bin` (models/ de l'extension), puis
-  `node native/render.mjs <ce dossier> <vidéo> <sortie.mp4> [--from 12:00 --to 12:10] [--dir gmfss-slim4]`.
+  `node native/render.mjs <ce dossier> <vidéo> <sortie.mp4> [--from 12:00 --to 12:10] [--dir nakawari-neuflow] [--select 0.12]`.
 
 ```
 <DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \
   --data tools/.cache/gmfss-train/data2,tools/.cache/gmfss-train/data3 --hard tools/.cache/gmfss-train/hard \
   --focus 1 --prune tools/.cache/gmfss-train/essai3/last.pt
 <DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/export.py --drba <DRBA> --fusion <run>/last.pt --out tools/.cache/gmfss-slim4
-node tools/gmfss/page.mjs "test/gmfss.html?half=1&dir=gmfss-slim4&size=1920x1152&profile=1"
+node tools/gmfss/page.mjs "test/nakawari.html?half=1&dir=nakawari-neuflow&size=1920x1152&profile=1"
 ```
 
 La validation de `train.py` utilise les 63 triplets de `tools/.cache/studio-bench/` (banc de Kira Studio).

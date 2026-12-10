@@ -1,7 +1,7 @@
-// Le moteur GMFSS (test/studio-gmfss*.js) hors navigateur, avec dawn.node.
-//   node native/gmfss-node.mjs <dossier de webgpu> [--backend vulkan|d3d12] [--dir gmfss-slim4] [--size 1920x1152]
+// Le moteur Nakawari (engine/nakawari*.js) hors navigateur, avec dawn.node.
+//   node native/check.mjs <dossier de webgpu> [--backend vulkan|d3d12] [--dir nakawari-neuflow] [--size 1920x1152]
 //                              [--tensor 0|1|both] [--profile]
-// Sans --size : exactitude à 512×384 contre les tenseurs PyTorch de tools/.cache/gmfss/ref (et, avec --tensor both,
+// Sans --size : exactitude à 512×384 contre les tenseurs PyTorch de tools/.cache/<dir>/ref (et, avec --tensor both,
 // attention classique contre attention sur matrices de sous-groupe). Avec --size : chrono paire / image ajoutée.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,14 +13,14 @@ const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf('--' + name); return i < 0 ? def : args[i + 1]; };
 const deps = args[0];
 const backend = opt('backend', 'vulkan');
-const dir = path.join(ROOT, 'tools', '.cache', opt('dir', 'gmfss'));
+const dir = path.join(ROOT, 'tools', '.cache', opt('dir', 'nakawari-neuflow'));
 const size = opt('size', null);
 const tensorMode = opt('tensor', 'both');
 const profile = args.includes('--profile');
 
 const { create, globals } = await import(pathToFileURL(path.join(deps, 'node_modules', 'webgpu', 'index.js')).href);
 Object.assign(globalThis, globals);
-for (const f of ['test/studio-gmfss-wg.js', 'test/studio-gmfss.js']) vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), { filename: f });
+for (const f of ['engine/nakawari-ops.js', 'engine/nakawari.js']) vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), { filename: f });
 const UPS = globalThis.UPS;
 
 const gpu = create([`backend=${backend}`, 'enable-dawn-features=allow_unsafe_apis']);
@@ -64,7 +64,7 @@ const read = async (t) => {
   await rb.mapAsync(GPUMapMode.READ);
   const raw = rb.getMappedRange().slice(0);
   rb.unmap(); rb.destroy();
-  return t.half ? UPS.Gmfss.h2f(new Uint16Array(raw)) : new Float32Array(raw);
+  return t.half ? UPS.Nakawari.h2f(new Uint16Array(raw)) : new Float32Array(raw);
 };
 const timed = async (encode) => {
   const t0 = performance.now();
@@ -74,10 +74,10 @@ const timed = async (encode) => {
 };
 
 async function build(tensor, W, H, keep) {
-  globalThis.GMFSS_TENSOR = tensor;
+  globalThis.NAKAWARI_TENSOR = tensor;
   const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
   const select = opt('select', null) != null ? Number(opt('select')) : null; // fusion sélective (seuil)
-  const net = new UPS.Gmfss(device, weights, manifest, { half: true, keep, select, ...(flowArea ? { flowArea } : {}) });
+  const net = new UPS.Nakawari(device, weights, manifest, { half: true, keep, select, ...(flowArea ? { flowArea } : {}) });
   net.setSize(W, H);
   await net.compile();
   return net;

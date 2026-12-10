@@ -47,8 +47,8 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
    Chrome, donc un moteur de rendu labo en Node (décodage et encodage par ffmpeg), pas le Studio du site.
    Un noyau matmul-mma accordé montre ×7 de moyenne géométrique contre ONNX Runtime là où les unités existent.
 
-   **Attention sur matrices, faite le 10/12** (`attnMatWGSL` dans `test/studio-gmfss-wg.js`, choisie seule quand le
-   GPU expose la fonction ; `native/gmfss-node.mjs` fait tourner tout le moteur sous dawn.node). Deux passages sur les
+   **Attention sur matrices, faite le 10/12** (`attnMatWGSL` dans `engine/nakawari-ops.js`, choisie seule quand le
+   GPU expose la fonction ; `native/check.mjs` fait tourner tout le moteur sous dawn.node). Deux passages sur les
    clés (maxima et sommes, puis valeurs pondérées), Q·Kᵀ et P·V en tuiles 16×16×16. Exactitude : sortie à 1,6e-4
    d'écart moyen du noyau classique (max 0,018), même écart à PyTorch. Slim4, 1920×1152, Vulkan :
 
@@ -115,8 +115,8 @@ globale = attention avec les coordonnées comme valeurs, corrélation locale ray
 échantillonnage bilinéaire de f1, agrandissement convexe ×8). Ensuite : réapprendre MetricNet + fusion sur ses
 mouvements.
 
-**Portage WebGPU, fait le 10/12** (`export.py --neuflow <dépôt>:sintel`, poids dans `tools/.cache/gmfss-neuflow` avec la
-fusion slim4 ; `#neuflows` dans `test/studio-gmfss.js`). Nouveaux noyaux : corrélation locale (10 × 10 produits aux
+**Portage WebGPU, fait le 10/12** (`export.py --neuflow <dépôt>:sintel`, poids dans `tools/.cache/nakawari-neuflow` avec la
+fusion slim4 ; `#neuflows` dans `engine/nakawari.js`). Nouveaux noyaux : corrélation locale (10 × 10 produits aux
 points entiers puis interpolation, exact car linéaire), sortie de raffinement, agrandissement convexe ×8, ×2 au plus
 proche, vues sur des plans. Encodeur par image (gardé d'une paire à l'autre), transformeur 1/16 et contexte par paire.
 Exactitude contre PyTorch (512×384) : mouvement 1,2e-2 / 3,5e-2, image finale 1,1e-3 (GMFlow porté : 2,8e-2 / 1,7e-3).
@@ -129,7 +129,7 @@ dans Chrome il faudra le demander aussi (ou la passer en dépliage ×8 + 1×1).
 | Paire enchaînée | 166 ms | **75 ms** | 102 ms |
 | Mouvement seul (liste « paire ») | 121 ms | 34 ms (1/16 : 8, 1/8 : 22,5, ×8 : 3,9) | 55 ms |
 
-Rendus 10 s, 1080p → 60 i/s (`native/render.mjs --dir gmfss-neuflow`) :
+Rendus 10 s, 1080p → 60 i/s (`native/render.mjs --dir nakawari-neuflow`) :
 
 | Extrait | Studio Chrome | Node GMFlow | **Node NeuFlow** |
 |---|---|---|---|
@@ -190,15 +190,21 @@ inactives, zone active élargie selon le champ récepteur, plutôt que des tuile
   score par tuile de 64 px (`tileScore`), tuiles choisies + zone (`tileMask`), convolutions et convolutions transposées
   de la fusion qui testent la zone par groupe (`workgroupUniformLoad`) et n'écrivent que des zéros hors zone,
   composition finale (`compose`). En paire enchaînée, img0 reçoit l'ancienne img1 (la fusion sélective la relit).
-- Exactitude (`gmfss-node.mjs --select <seuil>`, références `selective_ref.py`) : seuil −1 (tout fusionné) 1,1e-3,
+- Exactitude (`check.mjs --select <seuil>`, références `selective_ref.py`) : seuil −1 (tout fusionné) 1,1e-3,
   seuil 100 (mélange seul) 1,9e-3, seuil 0,12 9,0e-4 ; tuiles choisies identiques à PyTorch (23 / 48).
 - Rendus 10 s (carte partagée avec l'entraînement, temps gonflés, rapport indicatif) : One Piece 89,1 → 64,6 s (−27 %),
   JJK 90,2 → 74,0 s (−18 %). Écart à la fusion partout : 48,6 dB en moyenne, pire image 43,8 dB (côté sélectif plus
   net). À refaire carte libre, et à juger à l'œil dans le moteur.
 
+**Noms, 10/12** : le code ne s'appelle plus GMFSS. `engine/nakawari.js` (classes `Nakawari`, `NakawariSynth`),
+`engine/nakawari-ops.js` (`NakawariGraph`), `native/check.mjs`, `test/nakawari.html`, `test/suivi.html`, globales
+`NAKAWARI_TENSOR` / `NAKAWARI_TUNE`, poids par défaut `tools/.cache/nakawari-neuflow`. Les anciens dossiers de poids
+(`tools/.cache/gmfss*`) gardent leur nom : la jonction est partagée avec l'extension, dont les pages les lisent.
+« GMFSS d'origine » reste le nom du modèle de départ (maître de la distillation, repère des mesures).
+
 **essai5, lancé le 10/12** : `train.py --neuflow <NeuFlow_v2>:sintel:8 --metric --init essai4/last.pt`, 20 000 pas,
 MetricNet apprise avec la fusion (le maître reste la fusion d'origine, sans gradient), mouvements NeuFlow. Départ :
-banc 21,149 dB (fusion d'origine sur NeuFlow 21,126), combats 13,416 dB. Suivi : `test/gmfss-suivi.html?run=essai5`
+banc 21,149 dB (fusion d'origine sur NeuFlow 21,126), combats 13,416 dB. Suivi : `test/suivi.html?run=essai5`
 (repère « fusion d'origine, même mouvement » lu dans le journal). Export : `export.py --fusion essai5/last.pt` reprend
 la MetricNet apprise (clé `metric`). Ensuite : fusion sélective (B.5, M2M-SSR / UGSP), réentraînement court.
 

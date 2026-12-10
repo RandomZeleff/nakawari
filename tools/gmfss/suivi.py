@@ -1,12 +1,12 @@
 # Serves the training dashboard to the local network (phone), and nothing else: the page and the train.log files.
 #
-#   python tools/gmfss/suivi.py [port]
+#   python tools/nakawari/suivi.py [port]
 import os, re, sys
 from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-PAGE = '/test/gmfss-suivi.html'
+PAGE = '/test/suivi.html'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -19,7 +19,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         log = re.fullmatch(r'/tools/\.cache/gmfss-train/([\w-]+)/train\.log', path)
         if path == PAGE:
-            file, kind = os.path.join(ROOT, 'test', 'gmfss-suivi.html'), 'text/html'
+            file, kind = os.path.join(ROOT, 'test', 'suivi.html'), 'text/html'
         elif log:
             file, kind = os.path.join(ROOT, 'tools', '.cache', 'gmfss-train', log[1], 'train.log'), 'text/plain'
         else:

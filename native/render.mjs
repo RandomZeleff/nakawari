@@ -1,11 +1,11 @@
-// Moteur de rendu labo : une vidéo → la même vidéo à 60 i/s, images ajoutées par Nakawari (GMFSS allégé),
+// Moteur de rendu labo : une vidéo → la même vidéo à 60 i/s, images ajoutées par Nakawari,
 // hors navigateur avec dawn.node (Vulkan, cœurs tensoriels). Pas d'agrandissement : taille de sortie = taille source.
 //   node native/render.mjs <dossier de webgpu> <vidéo> <sortie.mp4> [--from 12:00] [--to 12:10] [--fps 60]
-//        [--dir gmfss-slim4] [--backend vulkan|d3d12] [--tensor 0|1] [--codec hevc_nvenc] [--cq 18]
+//        [--dir nakawari-neuflow] [--select 0.12] [--backend vulkan|d3d12] [--tensor 0|1] [--codec hevc_nvenc] [--cq 18]
 //
 // Même pilotage que le Studio (test/studio.js, StudioSmooth.ingest) : suivi des images clés, des dessins tenus et des
 // changements de plan par RifeInterp (engine/rife.js + engine/interp.js, copiés de l'extension), image ajoutée par
-// GmfssSynth, paires enchaînées (le dessin B d'une paire sert de A à la suivante). ffmpeg décode et encode.
+// NakawariSynth, paires enchaînées (le dessin B d'une paire sert de A à la suivante). ffmpeg décode et encode.
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -24,7 +24,7 @@ const fps = Number(opt('fps', 60));
 const backend = opt('backend', 'vulkan');
 const codec = opt('codec', 'hevc_nvenc');
 const cq = opt('cq', '18');
-if (opt('tensor', '1') === '0') globalThis.GMFSS_TENSOR = false;
+if (opt('tensor', '1') === '0') globalThis.NAKAWARI_TENSOR = false;
 
 // ---------------------------------------------------------------- source
 const probe = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries',
@@ -50,7 +50,7 @@ globalThis.fetch = async (url, init) => {
   if (/^https?:/.test(u)) return netFetch(u, init);
   try { return new Response(fs.readFileSync(u)); } catch { return new Response(null, { status: 404 }); }
 };
-for (const f of ['engine/interp.js', 'engine/rife.js', 'test/studio-gmfss-wg.js', 'test/studio-gmfss.js']) {
+for (const f of ['engine/interp.js', 'engine/rife.js', 'engine/nakawari-ops.js', 'engine/nakawari.js']) {
   vm.runInThisContext(fs.readFileSync(path.join(ROOT, f), 'utf8'), { filename: f });
 }
 const UPS = globalThis.UPS;
@@ -68,7 +68,7 @@ let gpuErrors = 0;
 device.addEventListener?.('uncapturederror', (e) => { if (gpuErrors++ < 4) console.log('ERREUR GPU', e.error.message.slice(0, 800)); });
 const sampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear', addressModeU: 'clamp-to-edge', addressModeV: 'clamp-to-edge' });
 const gpu = { device, sampler, format: 'rgba8unorm' };
-const tensor = device.features.has('chromium-experimental-subgroup-matrix') && globalThis.GMFSS_TENSOR !== false;
+const tensor = device.features.has('chromium-experimental-subgroup-matrix') && globalThis.NAKAWARI_TENSOR !== false;
 console.log(`${backend}${tensor ? ', cœurs tensoriels' : ''}`);
 
 const RING = 8;
@@ -86,7 +86,7 @@ const DBG = process.env.DBG ? [] : null;
 if (DBG) { const r = fi.timeline.resolve.bind(fi.timeline); fi.timeline.resolve = (e, dup) => { DBG.push([e.t.toFixed(3), e.changed?.toFixed(4), dup]); return r(e, dup); }; }
 if (!(await fi.ready)) throw new Error('RIFE : poids introuvables (tools/.cache/rife)');
 const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
-const gmfss = await UPS.GmfssSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'gmfss-slim4')) + '/', flowArea,
+const nakawari = await UPS.NakawariSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'nakawari-neuflow')) + '/', flowArea,
   select: opt('select', null) != null ? Number(opt('select')) : null }); // --select 0.12 : fusion sélective
 
 // ---------------------------------------------------------------- ffmpeg
@@ -246,13 +246,13 @@ for (let i = 0; ; i++) {
         allPairs.push(P);
         enc = device.createCommandEncoder();
         const rb = encodeCut(enc, sel.a, sel.b);
-        gmfss.encodePair(enc, rawViews[sel.a.tag], rawViews[sel.b.tag], chain);
+        nakawari.encodePair(enc, rawViews[sel.a.tag], rawViews[sel.b.tag], chain);
         device.queue.submit([enc.finish()]);
         cutReads.push(rb.mapAsync(GPUMapMode.READ).then(() => { P.cut = new Float32Array(rb.getMappedRange())[0] > 0.5; if (P.cut) { stats.cuts++; stats.chained -= P.chain ? 1 : 0; } rb.destroy(); }));
         lastB = sel.b;
       }
       enc = device.createCommandEncoder();
-      gmfss.encodeMid(enc, sel.t, outView);
+      nakawari.encodeMid(enc, sel.t, outView);
       encodeCutFix(enc, sel.a.tag, sel.b.tag, sel.t);
       device.queue.submit([enc.finish()]);
       stats.mids++; pair.mids++;
