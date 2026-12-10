@@ -9,7 +9,7 @@ const CHROME = process.env.CHROME || 'C:/Program Files/Google/Chrome/Application
 const PORT = process.env.PORT || 8123;
 const page = process.argv[2] || 'test/gmfss.html';
 const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'kira-gmfss-'));
-const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-dawn-features=timestamp_quantization', '--no-first-run', 'about:blank']);
+const chrome = spawn(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--enable-unsafe-webgpu', '--ignore-gpu-blocklist', '--disable-dawn-features=timestamp_quantization', '--no-first-run', ...(process.env.CHROME_ARGS ? process.env.CHROME_ARGS.split(' ') : []), 'about:blank']);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function connect(url) {

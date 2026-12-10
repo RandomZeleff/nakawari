@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Nakawari : cœurs tensoriels disponibles ?</title>
+<!-- Liste les fonctions de l'adaptateur et les formes de matrices de sous-groupe (chromium-experimental-subgroup-matrix). -->
+<pre id="log"></pre>
+<script type="module">
+const log = (s) => { document.getElementById('log').textContent += s + '\n'; };
+try {
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+  const info = adapter.info || {};
+  log(`adaptateur : ${info.vendor} ${info.architecture} ${info.description || ''}`);
+  log(`fonctions : ${[...adapter.features].sort().join(', ')}`);
+  log(`configs matrices : ${JSON.stringify(adapter.subgroupMatrixConfigs ?? info.subgroupMatrixConfigs ?? null)}`);
+  log(`WGSL : ${[...(navigator.gpu.wgslLanguageFeatures || [])].sort().join(', ')}`);
+} catch (e) {
+  log('EXCEPTION ' + e.message);
+}
+window.done = true;
+</script>
