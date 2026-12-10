@@ -19,6 +19,8 @@ ap.add_argument('--student', required=True)
 ap.add_argument('--hard')
 ap.add_argument('--tile', type=int, default=64, help='côté des tuiles, en pixels d\'une image 1920 de large')
 ap.add_argument('--clips', default='', help='vidéos@début (10 s chacune), sans vérité : part de tuiles choisies')
+ap.add_argument('--preview', help='dossier : ralentis côte à côte (fusion partout | sélective) des --clips, puis fin')
+ap.add_argument('--threshold', type=float, default=0.12, help="seuil de l'indice pour --preview")
 args = ap.parse_args()
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.abspath(args.drba), os.path.abspath(args.neuflow)]
@@ -155,6 +157,61 @@ def png(name):
     return torch.from_numpy(np.array(Image.open(os.path.join(BENCH, name + '.png')).convert('RGB'))).permute(2, 0, 1)
 
 
+def drawn_pairs(path, start, W, H):
+    """Paires d'images dessinées successives (les images tenues sont sautées), 10 s à partir de start (secondes)."""
+    raw = subprocess.run(['ffmpeg', '-v', 'error', '-ss', start, '-t', '10', '-i', path, '-vf', f'scale={W}:{H},format=rgb24',
+                          '-f', 'rawvideo', 'pipe:1'], capture_output=True, check=True).stdout
+    frames = np.frombuffer(raw, np.uint8).reshape(-1, H, W, 3)
+    prev = None
+    for fr in frames:
+        if prev is not None and np.abs(fr.astype(np.int16) - prev).mean() < 0.3:
+            continue
+        if prev is not None:
+            yield prev, fr
+        prev = fr
+
+
+def preview():
+    """Ralenti à 12 i/s : image dessinée, image ajoutée, image dessinée… Gauche : fusion partout ; droite : sélective.
+    Une seconde vidéo montre les tuiles envoyées à la fusion (teinte rouge)."""
+    os.makedirs(args.preview, exist_ok=True)
+    W, H = 1920, 1080
+    T = args.tile
+    font = "fontfile='C\:/Windows/Fonts/segoeuib.ttf'"
+    lab = lambda t, x: f"drawtext={font}:text='{t}':x={x}:y=14:fontsize=30:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=6"
+    for spec in [s for s in args.clips.split(',') if s]:
+        path, start = spec.rsplit('@', 1)
+        name = os.path.splitext(os.path.basename(path))[0].split('_')[0]
+        enc = lambda out, w, vf: subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{H}',
+            '-r', '12', '-i', 'pipe:0', '-vf', vf, '-c:v', 'hevc_nvenc', '-cq', '18', '-pix_fmt', 'yuv420p', out], stdin=subprocess.PIPE)
+        sbs = enc(os.path.join(args.preview, f'{name}-fusion-selective-ralenti.mp4'), 2 * W,
+                  f"{lab('Fusion partout', 14)},{lab(f'Fusion sélective (seuil {args.threshold})', W + 14)}")
+        mask = enc(os.path.join(args.preview, f'{name}-tuiles-fusionnees-ralenti.mp4'), W, lab('Rouge = tuiles fusionnées', 14))
+        parts, first = [], True
+        for prev, fr in drawn_pairs(path, start, W, H):
+            a, b = [F.pad(torch.from_numpy(x.copy()).permute(2, 0, 1)[None].to(CUDA).float() / 255, (0, -W % 128, 0, -H % 128), mode='replicate') for x in (prev, fr)]
+            out, blend, score = run(a, b)
+            out, blend = out[..., :H, :W], blend[..., :H, :W]
+            hint = F.max_pool2d(F.interpolate(score, scale_factor=8, mode='nearest')[..., :H, :W], T, T, ceil_mode=True)
+            sel = F.max_pool2d(hint, 3, 1, 1) > args.threshold
+            parts.append(sel.float().mean().item())
+            mix = compose(out, blend, sel, T)
+            m = F.interpolate(sel.float(), scale_factor=T, mode='nearest')[..., :H, :W]
+            tint = mix * (1 - 0.35 * m) + torch.tensor([1., 0, 0], device=CUDA).view(1, 3, 1, 1) * 0.35 * m
+            img = lambda x: (x[0].clamp(0, 1) * 255).round().byte().permute(1, 2, 0).cpu().numpy()
+            src = prev if first else None
+            first = False
+            for left, right, single in ([(prev, prev, prev)] if src is not None else []) + [(img(out), img(mix), img(tint)), (fr, fr, fr)]:
+                sbs.stdin.write(np.concatenate([left, right], 1).tobytes())
+                mask.stdin.write(np.ascontiguousarray(single).tobytes())
+        for p in (sbs, mask):
+            p.stdin.close(); p.wait()
+        print(f'{name} : {len(parts)} images ajoutées, {100 * np.mean(parts):.0f} % de tuiles fusionnées en moyenne', flush=True)
+
+
+if args.preview:
+    preview()
+    sys.exit(0)
 bench = [[png(f'{i}_{k}') for k in range(3)] for i in json.load(open(os.path.join(BENCH, 'index.json')))]
 report(f'banc ({len(bench)} triplets)', evaluate(bench))
 if args.hard:

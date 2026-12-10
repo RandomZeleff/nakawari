@@ -167,7 +167,13 @@ la composition gagne +0,04 dB sur le banc au lieu d'en perdre. Mélange seul par
 où le mélange s'écarte le plus de la fusion) : 30 % fusionnées → −0,06 dB, 50 % → −0,01 dB.
 Estimation (fusion ∝ part de tuiles × 1,2 de surcoût, + mélange pleine taille ≈ 2 ms) : image ajoutée 41 → ≈ 25 ms
 (One Piece), ≈ 29 ms (JJK), ≈ 14 ms (Demon Slayer), soit un rendu ≈ 1,4 à 2× plus rapide, sans réentraîner.
-Reste : coutures et scintillement à juger à l'œil (vidéo PyTorch), puis noyaux (convolutions qui sautent les tuiles
+Ralentis 1080p (`selective.py --preview <dossier> --clips …`, 12 i/s, image dessinée / ajoutée en alternance) :
+`{op1095-1080-test,demon-slayer,jujutsu-kaisen}-fusion-selective-ralenti.mp4` (gauche fusion partout, droite sélective)
+et `*-tuiles-fusionnees-ralenti.mp4` (rouge = fusionné), dans upscaler-extension/tools/.cache/studio-compare.
+Tuiles fusionnées : One Piece 41 %, Demon Slayer 11 %, JJK 53 %. À mon œil : pas de couture visible, côté sélectif un
+peu plus net (traits fins non adoucis) ; zones sombres en mouvement souvent laissées au mélange (écarts faibles en
+valeur absolue) : à surveiller. Verdict à l'œil de l'utilisateur attendu avant les noyaux.
+Reste ensuite : noyaux (convolutions qui sautent les tuiles
 inactives, zone active élargie selon le champ récepteur, plutôt que des tuiles empaquetées avec marges).
 
 **essai5, lancé le 10/12** : `train.py --neuflow <NeuFlow_v2>:sintel:8 --metric --init essai4/last.pt`, 20 000 pas,
