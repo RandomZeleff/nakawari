@@ -11,7 +11,8 @@ image ajoutée 53 ms (fusion 42, splatting 9) ; 6 à 7 images ajoutées par pair
 
 Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au détail plus bas.
 
-1. **Attention sur cœurs tensoriels + FlashAttention** (A.1, A.3) : la partie la plus « calcul » du modèle, ~160 ms par paire.
+1. ~~**Attention sur cœurs tensoriels**~~ (A.1) : fait, attention −37 %, paire −12 % ; reste la version un passage (A.3).
+1b. **Moteur de rendu labo en Node + Vulkan** (A.1) : Vulkan seul fait déjà paire −33 %, image ajoutée −17 % contre Chrome.
 2. **Mouvement léger NeuFlow v2** à la place de GMFlow (B.1) : la paire est le plus gros bloc unique.
 3. **Fusion sélective en tuiles denses** (A.5, B.4) : correction lourde seulement sur les zones difficiles.
 4. **Lot de t + noyaux fusionnés** (A.2, A.4) : la fusion est limitée par la mémoire, pas par le calcul.
@@ -45,6 +46,23 @@ Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au dét
    noyau carré avec mémoire de groupe pour trouver le plafond (la 4060 est loin des 7 TMAC/s). Contrainte : hors
    Chrome, donc un moteur de rendu labo en Node (décodage et encodage par ffmpeg), pas le Studio du site.
    Un noyau matmul-mma accordé montre ×7 de moyenne géométrique contre ONNX Runtime là où les unités existent.
+
+   **Attention sur matrices, faite le 10/12** (`attnMatWGSL` dans `test/studio-gmfss-wg.js`, choisie seule quand le
+   GPU expose la fonction ; `native/gmfss-node.mjs` fait tourner tout le moteur sous dawn.node). Deux passages sur les
+   clés (maxima et sommes, puis valeurs pondérées), Q·Kᵀ et P·V en tuiles 16×16×16. Exactitude : sortie à 1,6e-4
+   d'écart moyen du noyau classique (max 0,018), même écart à PyTorch. Slim4, 1920×1152, Vulkan :
+
+   | | Classique | Matrices |
+   |---|---|---|
+   | Attention par paire | 80 ms | 48-52 ms (−37 %) |
+   | Paire complète | 231-238 ms | 204-210 ms (−12 %) |
+   | Image ajoutée | 42-44 ms | 42-43 ms |
+
+   **Trouvaille au passage : Vulkan seul est déjà bien plus rapide que D3D12** avec les mêmes noyaux classiques
+   (paire 350 → 235 ms, image ajoutée 52 → 43 ms ; D3D12 sous dawn.node ≈ Chrome). Le moteur labo en Node vaut donc
+   le coup même sans cœurs tensoriels. Restent : un seul passage façon FlashAttention 2 (remise à l'échelle des
+   sorties via la mémoire de groupe), blocs de clés plus longs, l'attention globale 80×48 (valeurs en f32, non
+   couverte). Note : dawn.node quitte sans message si on recrée un deuxième réseau dans le même processus.
 2. [ ] **Noyaux fusionnés.** ANVIL (2026) mesure sur RIFE que les convolutions ne font que ~5 % des cycles : le reste
    est limité par la mémoire. PReLU, sommes résiduelles et redimensionnements à fondre dans les convolutions ;
    ConvTranspose → PixelShuffle.

@@ -314,6 +314,135 @@ ${seq(VP).map((c) => `  dst[${c}u * n + mo] = ${vt(dh)}(a${c} / sum);`).join('\n
 `;
   };
 
+  // Même attention sur les cœurs tensoriels (chromium-experimental-subgroup-matrix, tuiles f16 16×16×16, cumul f32).
+  // 128 threads = 4 sous-groupes de 32, 16 requêtes chacun ; clés par blocs de 32 en mémoire de groupe.
+  // Deux passages sur les clés : maxima et sommes du softmax, puis somme pondérée des valeurs (pas de remise à
+  // l'échelle des accumulateurs, inaccessibles élément par élément). Q·Kᵀ est recalculé au 2e passage : peu coûteux ici.
+  const attnMatWGSL = ({ KP, VP, dh }) => {
+    const KC = KP * 4, VC = VP * 4, VC16 = Math.ceil(VC / 16) * 16, KB = 32;
+    const KOFF = 0, VOFF = KB * KC, POFF = VOFF + KB * VC16;
+    const SH = Math.max(64 * KC, POFF + 4 * 16 * KB);
+    const seq = (n) => [...Array(n).keys()];
+    const QM = KC / 16, VM = VC16 / 16;
+    const scores = (load) => `
+    ${load}
+    workgroupBarrier();
+    for (var nb = 0u; nb < ${KB / 16}u; nb++) {
+      var s = C();
+${seq(QM).map((c) => `      s = subgroupMatrixMultiplyAccumulate(q${c}, subgroupMatrixLoad<R, col_major>(&sh, ${KOFF}u + nb * ${16 * KC}u + ${c * 16}u, ${KC}u), s);`).join('\n')}
+      subgroupMatrixStore<row_major>(&ss, sg * ${16 * KB}u + nb * 16u, s, ${KB}u);
+    }
+    workgroupBarrier();`;
+    const loadK = `for (var i = li; i < ${KB * KP}u; i += 128u) {
+      let j = i / ${KP}u; let c = i % ${KP}u;
+      let at = place(wo, min(j0 + j, size - 1u));
+      let v = in1[c * n + at.y * p.W + at.x];
+      let b = ${KOFF}u + j * ${KC}u + c * 4u;
+      sh[b] = v.x; sh[b + 1u] = v.y; sh[b + 2u] = v.z; sh[b + 3u] = v.w;
+    }`;
+    const loadV = `for (var i = li; i < ${KB * (VC16 / 4)}u; i += 128u) {
+      let j = i / ${VC16 / 4}u; let c = i % ${VC16 / 4}u;
+      var v = vec4h(0.);
+      if (c < ${VP}u) { let at = place(wo, min(j0 + j, size - 1u)); v = in2[c * n + at.y * p.W + at.x]; }
+      let b = ${VOFF}u + j * ${VC16}u + c * 4u;
+      sh[b] = v.x; sh[b + 1u] = v.y; sh[b + 2u] = v.z; sh[b + 3u] = v.w;
+    }`;
+    return `enable f16;
+enable subgroups;
+enable chromium_experimental_subgroup_matrix;
+struct P { W: u32, H: u32, wx: u32, wy: u32, sx: u32, sy: u32, scale: f32, _p: u32 };
+@group(0) @binding(0) var<storage, read> in0: array<vec4h>;
+@group(0) @binding(1) var<storage, read> in1: array<vec4h>;
+@group(0) @binding(2) var<storage, read> in2: array<vec4h>;
+@group(0) @binding(3) var<storage, read_write> dst: array<${vt(dh)}>;
+@group(0) @binding(4) var<uniform> p: P;
+alias L = subgroup_matrix_left<f16, 16, 16>;
+alias R = subgroup_matrix_right<f16, 16, 16>;
+alias C = subgroup_matrix_result<f32, 16, 16>;
+var<workgroup> sh: array<f16, ${SH}>;
+var<workgroup> ss: array<f32, ${4 * 16 * KB}>;
+fn place(wo: vec2u, i: u32) -> vec3u {
+  let r = wo * vec2u(p.wx, p.wy) + vec2u(i % p.wx, i / p.wx);
+  let o = (r + vec2u(p.sx, p.sy)) % vec2u(p.W, p.H);
+  var region = 0u;
+  if (p.sx > 0u) { region = select(select(2u, 1u, r.x < p.W - p.sx), 0u, r.x < p.W - p.wx); }
+  if (p.sy > 0u) { region += 3u * select(select(2u, 1u, r.y < p.H - p.sy), 0u, r.y < p.H - p.wy); }
+  return vec3u(o, region);
+}
+@compute @workgroup_size(128)
+fn main(@builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3u, @builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u32) {
+  let size = p.wx * p.wy;
+  let nx = p.W / p.wx;
+  let wo = vec2u(wid.y % nx, wid.y / nx);
+  let n = p.W * p.H;
+  // requêtes du groupe -> mémoire de groupe [requête][canal], puis 16 lignes par sous-groupe en matrices
+  for (var i = li; i < ${64 * KP}u; i += 128u) {
+    let r = i / ${KP}u; let c = i % ${KP}u;
+    let at = place(wo, min(wid.x * 64u + r, size - 1u));
+    let v = in0[c * n + at.y * p.W + at.x];
+    let b = r * ${KC}u + c * 4u;
+    sh[b] = v.x; sh[b + 1u] = v.y; sh[b + 2u] = v.z; sh[b + 3u] = v.w;
+  }
+  workgroupBarrier();
+${seq(QM).map((c) => `  let q${c} = subgroupMatrixLoad<L, row_major>(&sh, sg * ${16 * KC}u + ${c * 16}u, ${KC}u);`).join('\n')}
+  workgroupBarrier();
+  // chaque paire de lignes de sous-groupe : ligne = lane / 2, moitié des 32 clés du bloc = lane % 2
+  let row = lane / 2u; let half = lane % 2u;
+  let me = place(wo, min(wid.x * 64u + sg * 16u + row, size - 1u));
+  var top = -1e30; var sum = 0.;
+  for (var j0 = 0u; j0 < size; j0 += ${KB}u) {
+${scores(loadK)}
+    var bt = -1e30;
+    for (var k = 0u; k < 16u; k++) {
+      let j = half * 16u + k;
+      var s = ss[sg * ${16 * KB}u + row * ${KB}u + j] * p.scale;
+      if (p.sx + p.sy > 0u) { s -= select(0., 100., place(wo, j0 + j).z != me.z); }
+      if (j0 + j >= size) { s = -1e30; }
+      ss[sg * ${16 * KB}u + row * ${KB}u + j] = s;
+      bt = max(bt, s);
+    }
+    bt = max(bt, subgroupShuffleXor(bt, 1u));
+    let nt = max(top, bt);
+    var bs = 0.;
+    for (var k = 0u; k < 16u; k++) { bs += exp(ss[sg * ${16 * KB}u + row * ${KB}u + half * 16u + k] - nt); }
+    bs += subgroupShuffleXor(bs, 1u);
+    sum = sum * exp(top - nt) + bs; top = nt;
+    workgroupBarrier();
+  }
+  let inv = 1. / sum;
+${seq(VM).map((c) => `  var o${c} = C();`).join('\n')}
+  for (var j0 = 0u; j0 < size; j0 += ${KB}u) {
+${scores(loadK + '\n    ' + loadV)}
+    for (var k = 0u; k < 16u; k++) {
+      let j = half * 16u + k;
+      var s = ss[sg * ${16 * KB}u + row * ${KB}u + j] * p.scale;
+      if (p.sx + p.sy > 0u) { s -= select(0., 100., place(wo, j0 + j).z != me.z); }
+      var e = exp(s - top) * inv;
+      if (j0 + j >= size) { e = 0.; }
+      sh[${POFF}u + sg * ${16 * KB}u + row * ${KB}u + j] = f16(e);
+    }
+    workgroupBarrier();
+    for (var kb = 0u; kb < ${KB / 16}u; kb++) {
+      let pm = subgroupMatrixLoad<L, row_major>(&sh, ${POFF}u + sg * ${16 * KB}u + kb * 16u, ${KB}u);
+${seq(VM).map((c) => `      o${c} = subgroupMatrixMultiplyAccumulate(pm, subgroupMatrixLoad<R, row_major>(&sh, ${VOFF}u + kb * ${16 * VC16}u + ${c * 16}u, ${VC16}u), o${c});`).join('\n')}
+    }
+    workgroupBarrier();
+  }
+  // sortie : 16 canaux à la fois via la mémoire de groupe, chaque thread écrit 8 valeurs (2 vec4) de sa ligne
+  let qi = wid.x * 64u + sg * 16u + row;
+  let mo = me.y * p.W + me.x;
+${seq(VM).map((c) => `  subgroupMatrixStore<row_major>(&ss, sg * ${16 * KB}u, o${c}, ${KB}u);
+  workgroupBarrier();
+  for (var h = 0u; h < 2u; h++) {
+    let c4 = ${c * 4}u + half * 2u + h;
+    let b = sg * ${16 * KB}u + row * ${KB}u + (half * 2u + h) * 4u;
+    if (qi < size && c4 < ${VP}u) { dst[c4 * n + mo] = ${vt(dh)}(vec4f(ss[b], ss[b + 1u], ss[b + 2u], ss[b + 3u])); }
+  }
+  workgroupBarrier();`).join('\n')}
+}
+`;
+  };
+
   // Correspondance locale : softmax des corrélations dans un rayon, position attendue - position
   const localCorrWGSL = ({ sh, planes, R }) => `${head([sh, sh], false, 'W: u32, H: u32, _a: u32, _b: u32')}
 ${MAIN} {
@@ -639,10 +768,18 @@ ${MAIN} {
       const wx = q.w / splits, wy = q.h / splits;
       const out = this.alloc(v.c, q.w, q.h, full ?? !v.half);
       const mh = q.half && k.half && v.half; // clés et valeurs gardées en f16 en mémoire de groupe : blocs deux fois plus longs
+      // cœurs tensoriels quand le GPU les expose (hors navigateur : dawn.node + Vulkan) ; GMFSS_TENSOR = false : banc
+      if (mh && (q.planes * 4) % 16 === 0 && this.device.features.has('chromium-experimental-subgroup-matrix') && globalThis.GMFSS_TENSOR !== false) {
+        const u = this.uniform([q.w, q.h, wx, wy, shift ? wx >> 1 : 0, shift ? wy >> 1 : 0, { f: 1 / Math.sqrt(q.planes * 4) }, 0], 32);
+        this.add(attnMatWGSL({ KP: q.planes, VP: v.planes, dh: out.half }), [q.buf, k.buf, v.buf, out.buf, u], Math.ceil((wx * wy) / 64), splits * splits);
+        this.ops[this.ops.length - 1].attn = `${q.w}x${q.h}/${splits}`;
+        return out;
+      }
       const KB = Math.max(1, Math.floor(this.maxWS / ((q.planes + v.planes) * (mh ? 8 : 16))));
       const code = attnWGSL({ KP: q.planes, VP: v.planes, KB, qh: q.half, kh: k.half, vh: v.half, dh: out.half, mh });
       const u = this.uniform([q.w, q.h, wx, wy, shift ? wx >> 1 : 0, shift ? wy >> 1 : 0, { f: 1 / Math.sqrt(q.planes * 4) }, 0], 32);
       this.add(code, [q.buf, k.buf, v.buf, out.buf, u], Math.ceil((wx * wy) / 64), splits * splits);
+      this.ops[this.ops.length - 1].attn = `${q.w}x${q.h}/${splits}`;
       return out;
     }
     localCorr(a, b, R) {

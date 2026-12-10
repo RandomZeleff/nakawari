@@ -22,6 +22,7 @@ ce dépôt sert à le pousser aussi loin que possible, sans contrainte de compat
 | `tools/gmfss/preview.py` | vidéo de comparaison PyTorch |
 | `tools/gmfss/page.mjs` | ouvre une page de banc dans Chrome sans fenêtre et affiche son journal |
 | `tools/gmfss/suivi.py` | serveur du tableau de suivi (téléphone) |
+| `native/gmfss-node.mjs` | tout le moteur sous dawn.node : exactitude contre PyTorch, chrono paire / image (`--tensor 0/1`) |
 | `native/probe.mjs`, `native/gemm.mjs` | hors navigateur (dawn.node, Vulkan) : sonde et banc des cœurs tensoriels |
 | `test/tensor-probe.html` | même sonde dans Chrome |
 
