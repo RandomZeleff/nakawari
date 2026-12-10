@@ -182,6 +182,20 @@ sélective.
 Reste ensuite : noyaux (convolutions qui sautent les tuiles
 inactives, zone active élargie selon le champ récepteur, plutôt que des tuiles empaquetées avec marges).
 
+**Fusion sélective dans le moteur, faite le 10/12** (option `select` de `Gmfss` / `GmfssSynth`, `render.mjs --select 0.12`).
+- Choix fait d'après une simulation PyTorch du calcul creux (`selective.py --sparse`) : tuiles choisies SANS marge,
+  fusion calculée sur les choisies + 1 tuile autour (zéros au-delà). Banc : 21,197 dB pour 68 % de calcul
+  (fusion partout 21,145 ; avec marge de sélection 21,172 pour 80 %). Sans tuile de calcul autour : 21,117.
+- Moteur : splatting des images source en pleine taille (mouvement et métrique agrandis ×2, poids total en .w),
+  score par tuile de 64 px (`tileScore`), tuiles choisies + zone (`tileMask`), convolutions et convolutions transposées
+  de la fusion qui testent la zone par groupe (`workgroupUniformLoad`) et n'écrivent que des zéros hors zone,
+  composition finale (`compose`). En paire enchaînée, img0 reçoit l'ancienne img1 (la fusion sélective la relit).
+- Exactitude (`gmfss-node.mjs --select <seuil>`, références `selective_ref.py`) : seuil −1 (tout fusionné) 1,1e-3,
+  seuil 100 (mélange seul) 1,9e-3, seuil 0,12 9,0e-4 ; tuiles choisies identiques à PyTorch (23 / 48).
+- Rendus 10 s (carte partagée avec l'entraînement, temps gonflés, rapport indicatif) : One Piece 89,1 → 64,6 s (−27 %),
+  JJK 90,2 → 74,0 s (−18 %). Écart à la fusion partout : 48,6 dB en moyenne, pire image 43,8 dB (côté sélectif plus
+  net). À refaire carte libre, et à juger à l'œil dans le moteur.
+
 **essai5, lancé le 10/12** : `train.py --neuflow <NeuFlow_v2>:sintel:8 --metric --init essai4/last.pt`, 20 000 pas,
 MetricNet apprise avec la fusion (le maître reste la fusion d'origine, sans gradient), mouvements NeuFlow. Départ :
 banc 21,149 dB (fusion d'origine sur NeuFlow 21,126), combats 13,416 dB. Suivi : `test/gmfss-suivi.html?run=essai5`

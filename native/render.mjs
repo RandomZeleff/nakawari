@@ -86,7 +86,8 @@ const DBG = process.env.DBG ? [] : null;
 if (DBG) { const r = fi.timeline.resolve.bind(fi.timeline); fi.timeline.resolve = (e, dup) => { DBG.push([e.t.toFixed(3), e.changed?.toFixed(4), dup]); return r(e, dup); }; }
 if (!(await fi.ready)) throw new Error('RIFE : poids introuvables (tools/.cache/rife)');
 const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
-const gmfss = await UPS.GmfssSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'gmfss-slim4')) + '/', flowArea });
+const gmfss = await UPS.GmfssSynth.create(gpu, W, H, { format: 'rgba8unorm', base: path.join(ROOT, 'tools', '.cache', opt('dir', 'gmfss-slim4')) + '/', flowArea,
+  select: opt('select', null) != null ? Number(opt('select')) : null }); // --select 0.12 : fusion sélective
 
 // ---------------------------------------------------------------- ffmpeg
 const pre = (H >= 720 ? 'bt709' : 'bt601');

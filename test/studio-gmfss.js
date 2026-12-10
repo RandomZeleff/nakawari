@@ -15,8 +15,9 @@
 
   class Gmfss {
     // weights : ArrayBuffer f16 de l'export ; manifest : weights.json ; half : calcul en f16 (shader-f16)
-    constructor(device, weights, manifest, { half = device.features.has('shader-f16'), keep = false, flowArea = FLOW_AREA } = {}) {
-      this.device = device; this.half = half; this.keep = keep; this.flowArea = flowArea;
+    // select : seuil de la fusion sélective (tools/gmfss/selective.py) ; absent = fusion sur toute l'image
+    constructor(device, weights, manifest, { half = device.features.has('shader-f16'), keep = false, flowArea = FLOW_AREA, select = null } = {}) {
+      this.device = device; this.half = half; this.keep = keep; this.flowArea = flowArea; this.select = select;
       let data = weights;
       if (!half) data = h2f(new Uint16Array(weights));
       this.wbuf = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
@@ -43,6 +44,10 @@
       this.img0 = plane(3, W, H); this.img1 = plane(3, W, H);
       this.src = plane(3, W, H);
       this.rife = plane(4, W / 2, H / 2, true);
+      if (this.select != null) {   // tuiles de 64 px : choisies (fusion) et zone de calcul de la fusion
+        this.gw = W / 64; this.gh = H / 64;
+        this.selBuf = g.buffer(this.gw * this.gh * 4); this.zoneBuf = g.buffer(this.gw * this.gh * 4);
+      }
       // Ce qui ne dépend que d'une image (encodeur de GMFlow, caractéristiques) est calculé une fois par image : la
       // liste « frame » écrit l'emplacement B depuis src ; l'emplacement A en est une copie (tampons à part, que rien
       // d'autre n'écrit). L'image B d'une paire étant l'image A de la suivante, une paire enchaînée ne recalcule que B.
@@ -372,11 +377,15 @@
       const levels = [1, 2, 4].map((s) => (s === 1 ? { flow, metric } : {
         flow: flow.map((f) => g.resize(f, w / s, h / s, { factor: 1 / s })), metric: g.resize(metric, w / s, h / s),
       }));
-      return { frames, levels };
+      // fusion sélective : mouvements et métriques en pleine taille, pour déplacer les images source elles-mêmes
+      const full = this.select == null ? null : {
+        flow: flow.map((f) => g.resize(f, this.W, this.H, { factor: 2 })), metric: g.resize(metric, this.W, this.H),
+      };
+      return { frames, levels, full };
     }
 
     // ---- synthèse ----
-    #synth({ frames, levels }) {
+    #synth({ frames, levels, full }) {
       const g = this.g;
       g.stage = 'splatting';
       const warped = [[], []];
@@ -395,8 +404,30 @@
       const x = g.concat([warped[0][0], this.rife, warped[1][0]]);
       const inputs = [x, ...[1, 2, 3].map((k) => g.concat([warped[0][k], warped[1][k]]))];
       g.free(...warped[0], ...warped[1]);
+      if (!full) {
+        g.stage = 'fusion';
+        return this.#grid(inputs);
+      }
+      // fusion sélective : images source déplacées en pleine taille, score par tuile, fusion limitée à la zone,
+      // puis fusion sur les tuiles choisies et mélange ailleurs
+      g.stage = 'sélection';
+      const lists = g.splatLists(this.W, this.H), ws = [];
+      [this.img0, this.img1].forEach((img, side) => {
+        g.splatLink(full.flow[side], side, lists);
+        ws.push(g.splatGather(img, full.flow[side], full.metric, side, lists, { den: true }));
+      });
+      g.free(lists.heads, lists.links);
+      const score = g.tileScore(ws[0], ws[1]);
+      g.tileMask(score, this.select, this.selBuf, this.zoneBuf);
+      this.#tap('sel_score', score);
       g.stage = 'fusion';
-      const out = this.#grid(inputs);
+      g.zone = { buf: this.zoneBuf, W: this.W, gw: this.gw, gh: this.gh };
+      const fused = this.#grid(inputs);
+      g.zone = null;
+      g.stage = 'sélection';
+      const out = g.compose(ws[0], ws[1], this.rife, fused, this.selBuf);
+      g.free(fused, score, ...ws);
+      this.#tap('out', out);
       return out;
     }
     #res(name, x) {
@@ -456,7 +487,7 @@
       const last = g.conv(T + 'conv_last', s, { full: true });
       g.free(s);
       const out = g.elt([last], { act: 'clamp' });
-      this.#tap('out', out);
+      this.#tap(this.select == null ? 'out' : 'fused', out);
       return out;
     }
   }
@@ -512,18 +543,18 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
 
   class GmfssSynth {
     // gpu : UPS.getGPU() ; inW x inH : taille des images source ; format : celui des vues écrites par encodeMid
-    static async create(gpu, inW, inH, { base = '../tools/.cache/gmfss/', format = 'rgba8unorm', flowArea } = {}) {
+    static async create(gpu, inW, inH, { base = '../tools/.cache/gmfss/', format = 'rgba8unorm', flowArea, select = null } = {}) {
       const [wt, rife] = await Promise.all([UPS.gmfssWeights(base), UPS.rifeWeights(gpu)]);
       if (!rife) throw new Error('réseau RIFE indisponible');
-      const synth = new GmfssSynth(gpu, inW, inH, wt, rife, format, flowArea);
+      const synth = new GmfssSynth(gpu, inW, inH, wt, rife, format, flowArea, select);
       await synth.net.compile();
       return synth;
     }
-    constructor(gpu, inW, inH, { manifest, weights }, rife, format, flowArea) {
+    constructor(gpu, inW, inH, { manifest, weights }, rife, format, flowArea, select = null) {
       const { device } = gpu;
       const W = Math.ceil(inW / 128) * 128, H = Math.ceil(inH / 128) * 128;
       Object.assign(this, { gpu, device, inW, inH, W, H });
-      this.net = new Gmfss(device, weights, manifest, { half: device.features.has('shader-f16'), flowArea });
+      this.net = new Gmfss(device, weights, manifest, { half: device.features.has('shader-f16'), flowArea, select });
       this.net.setSize(W, H);
       this.rife = new UPS.RifeNet(device, rife.wbuf, rife.man, rife.f16);
       this.rife.setSize(W / 2, H / 2, W / 2, H / 2);
@@ -558,6 +589,8 @@ fn main(@builtin(global_invocation_id) id: vec3u) {
     // image, rien d'autre encodé entre les deux) ; ce qui ne dépend que de A est alors repris, pas recalculé.
     encodePair(enc, viewA, viewB, chain = false) {
       if (chain) this.frames.reverse();
+      // la fusion sélective relit les deux images en pleine taille : A est l'ancienne B
+      if (chain && this.net.select != null) enc.copyBufferToBuffer(this.net.img1.buf, 0, this.net.img0.buf, 0, this.net.img1.buf.size);
       [viewA, viewB].forEach((view, i) => {
         if (chain && i === 0) return;
         this.#draw(enc, this.padPipe, this.device.createBindGroup({ layout: this.padPipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: view }] }), this.padViews[i]);

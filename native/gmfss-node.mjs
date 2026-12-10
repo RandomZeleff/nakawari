@@ -76,7 +76,8 @@ const timed = async (encode) => {
 async function build(tensor, W, H, keep) {
   globalThis.GMFSS_TENSOR = tensor;
   const flowArea = opt('flow-area', null) ? Number(opt('flow-area')) : undefined; // surface du mouvement (défaut 640×384)
-  const net = new UPS.Gmfss(device, weights, manifest, { half: true, keep, ...(flowArea ? { flowArea } : {}) });
+  const select = opt('select', null) != null ? Number(opt('select')) : null; // fusion sélective (seuil)
+  const net = new UPS.Gmfss(device, weights, manifest, { half: true, keep, select, ...(flowArea ? { flowArea } : {}) });
   net.setSize(W, H);
   await net.compile();
   return net;
@@ -135,7 +136,10 @@ if (size) {
     const T = net.g.taps;
     const label = tensor ? 'matrices' : 'classique';
     const report = [];
-    const checks = manifest.flow === 'neuflow'
+    const sel = opt('select', null) != null ? Number(opt('select')) : null;
+    // --select : seuil < 0 → toutes les tuiles (= fusion complète), ≥ 10 → aucune (= mélange seul), sinon composition
+    const selChecks = sel == null ? [] : [['sel_score', 'sel_score', 1], ['out', sel < 0 ? 'out' : sel >= 10 ? 'sel_blend' : 'sel_out', 3]];
+    const checks = sel != null ? selChecks : manifest.flow === 'neuflow'
       ? [['nf_s16', 'nf_backbone_0_0', 192, 1], ['nf_s8', 'nf_backbone_0_1', 192, 1], ['nf_attn_0', 'nf_attn_0', 192, 0], ['flow01', 'flow01', 2], ['flow10', 'flow10', 2], ['out', 'out', 3]]
       : [['transformer_0_0', 'transformer_0_0'], ['flowattn_0', 'flowattn_0', 2], ['transformer_1_0', 'transformer_1_0'], ['flow01', 'flow01', 2], ['out', 'out', 3]];
     for (const [name, refName, channels, batch = 0] of checks) {
@@ -149,6 +153,14 @@ if (size) {
       if (name === 'out' && opt('save', null)) fs.writeFileSync(opt('save'), Buffer.from(o.buffer));
     }
     console.log(`${label} : écart relatif à PyTorch  ${report.join('  ')}`);
+    if (sel != null) {
+      const tiles = new Uint32Array(net.gw * net.gh), rb = device.createBuffer({ size: tiles.byteLength, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST });
+      const enc = device.createCommandEncoder(); enc.copyBufferToBuffer(net.selBuf, 0, rb, 0, tiles.byteLength); device.queue.submit([enc.finish()]);
+      await rb.mapAsync(GPUMapMode.READ); tiles.set(new Uint32Array(rb.getMappedRange()));
+      const r = f32('sel_score');
+      const pyN = r.filter((v) => v > sel).length;
+      console.log(`  tuiles choisies : moteur ${tiles.reduce((a, b) => a + b, 0)} / ${tiles.length}, PyTorch ${pyN}`);
+    }
     // pas de destroy() ici : dawn.node quitte sans message si on recrée un réseau juste après
   }
   if (modes.length === 2) {

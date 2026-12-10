@@ -19,6 +19,7 @@ ap.add_argument('--student', required=True)
 ap.add_argument('--hard')
 ap.add_argument('--tile', type=int, default=64, help='côté des tuiles, en pixels d\'une image 1920 de large')
 ap.add_argument('--clips', default='', help='vidéos@début (10 s chacune), sans vérité : part de tuiles choisies')
+ap.add_argument('--sparse', action='store_true', help='simule la fusion qui saute les tuiles inactives')
 ap.add_argument('--preview', help='dossier : ralentis côte à côte (fusion partout | sélective) des --clips, puis fin')
 ap.add_argument('--threshold', type=float, default=0.12, help="seuil de l'indice pour --preview")
 args = ap.parse_args()
@@ -73,7 +74,27 @@ rife.load_state_dict({k.replace('module.', ''): v for k, v in sd.items()}, stric
 ck = torch.load(args.student, map_location='cpu', weights_only=True)
 student = SlimGridNet(ck['widths']).to(CUDA).eval()
 student.load_state_dict(ck['student'])
-model.fusionnet = student
+grabbed, MASK = [], [None]
+
+
+def grab(*inputs):
+    grabbed[:] = inputs
+    return student(*inputs)
+
+
+model.fusionnet = grab
+
+
+def mask_hook(m, i, o):
+    """Moteur : une convolution ne calcule que les tuiles de la zone de calcul, ailleurs elle écrit des zéros."""
+    if MASK[0] is None:
+        return o
+    return o * F.interpolate(MASK[0], size=o.shape[-2:], mode='nearest').to(o.dtype)
+
+
+for m in student.modules():
+    if isinstance(m, (torch.nn.Conv2d, torch.nn.ConvTranspose2d)):
+        m.register_forward_hook(mask_hook)
 
 
 def run(a, b, t=0.5):
@@ -113,7 +134,7 @@ def psnr(x, gt):
 
 
 FRACS = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.7, 1.0]
-THRESH = [0.03, 0.05, 0.08, 0.12, 0.18, 0.25]
+THRESH = sorted({0.03, 0.05, 0.08, 0.12, 0.18, 0.25, args.threshold})
 
 
 def evaluate(items):
@@ -138,6 +159,19 @@ def evaluate(items):
             if k:
                 sel[oracle.flatten().topk(k).indices] = True
             res.setdefault(('oracle', f), []).append(psnr(compose(out, blend, sel.view_as(oracle), T), gt))
+        if args.sparse:   # fusion calculée seulement sur la sélection élargie de k tuiles (zéros ailleurs)
+            for tag, sel in (('creux', hint_d > args.threshold), ('creux-nm', hint > args.threshold)):
+              for k in (0, 1, 2, 3):
+                  zone = F.max_pool2d(sel.float(), 2 * k + 1, 1, k) if k else sel.float()
+                  full = torch.zeros(1, 1, *[(x + T - 1) // T * T for x in a.shape[-2:]], device=CUDA)
+                  zt = F.interpolate(zone, scale_factor=T, mode='nearest')
+                  full[..., :zt.shape[2], :zt.shape[3]] = zt[..., :full.shape[2], :full.shape[3]]
+                  MASK[0] = full[..., :a.shape[2], :a.shape[3]]
+                  with torch.autocast('cuda'):
+                      o = crop(student(*grabbed).float().clamp(0, 1))
+                  MASK[0] = None
+                  res.setdefault((tag, k), []).append(psnr(compose(o, blend, sel, T), gt))
+                  res.setdefault((tag, k, 'part'), []).append(zone.mean().item())
         for th in THRESH:
             for tag, hm in (('indice', hint), ('indice+marge', hint_d)):
                 sel = hm > th
@@ -148,6 +182,11 @@ def evaluate(items):
 
 def report(name, r):
     print(f'== {name} : fusion partout {r["full"]:.3f} dB', flush=True)
+    if args.sparse:
+        print(f'  sélective (seuil {args.threshold}, fusion exacte) {r["indice+marge", args.threshold]:.3f} dB | fusion calculée sur la sélection + k tuiles : ' +
+              '  '.join(f'k={k} → {100 * r["creux", k, "part"]:.0f} % / {r["creux", k]:.3f}' for k in (0, 1, 2, 3)))
+        print(f'  sélection sans marge (exacte {r["indice", args.threshold]:.3f} dB) | fusion calculée sur la sélection + k tuiles : ' +
+              '  '.join(f'k={k} → {100 * r["creux-nm", k, "part"]:.0f} % / {r["creux-nm", k]:.3f}' for k in (0, 1, 2, 3)))
     print('  oracle (part fusionnée → dB) : ' + '  '.join(f'{int(f * 100)} % {r["oracle", f]:.3f}' for f in FRACS))
     for tag in ('indice', 'indice+marge'):
         print(f'  {tag:13s}: ' + '  '.join(f'seuil {th} → {100 * r[tag, th, "part"]:.0f} % / {r[tag, th]:.3f}' for th in THRESH))

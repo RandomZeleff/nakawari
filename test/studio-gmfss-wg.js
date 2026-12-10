@@ -13,7 +13,26 @@
   const PI = Math.PI;
 
   // ---- convolution k x k tuilée (entrée et poids en mémoire de groupe) ----
-  function convWGSL({ cin4, k, S, pad, pre, post, PX, G, CB, wh, sh, dh }) {
+  // Fusion sélective : « zone » = tuiles de 64 px (pleine taille) à calculer ; un groupe hors zone n'écrit que des zéros.
+  // f : rapport pleine taille / taille de la couche ; x0..x1, y0..y1 : pixels de sortie couverts par le groupe.
+  const zoneHead = (zone) => (zone ? `@group(0) @binding(4) var<storage, read> zone: array<u32>;
+var<workgroup> zflag: u32;
+fn inZone(x0: u32, x1: u32, y0: u32, y1: u32) -> u32 {
+  var on = 0u;
+  let ta = (x0 * ${zone.f}u) / 64u; let tb = min(((x1 + 1u) * ${zone.f}u - 1u) / 64u, ${zone.gw - 1}u);
+  let ua = (y0 * ${zone.f}u) / 64u; let ub = min(((y1 + 1u) * ${zone.f}u - 1u) / 64u, ${zone.gh - 1}u);
+  for (var ty = ua; ty <= ub; ty++) { for (var tx = ta; tx <= tb; tx++) { on |= zone[ty * ${zone.gw}u + tx]; } }
+  return on;
+}
+` : '');
+  const zoneTest = (zone, li, x0, x1, y0, y1) => (zone
+    ? `  if (${li} == 0u) { zflag = inZone(${x0}, ${x1}, ${y0}, ${y1}); }
+  let zon = workgroupUniformLoad(&zflag) != 0u;
+  let zk = select(0., 1., zon);
+`
+    : '  let zon = true; let zk = 1.;\n');
+
+  function convWGSL({ cin4, k, S, pad, pre, post, PX, G, CB, wh, sh, dh, zone = null }) {
     const en = wh || sh || dh ? 'enable f16;' : '';
     const W = vt(wh), M = wh ? 'mat4x4h' : 'mat4x4f', T = wh ? 'f16' : 'f32';
     const TX = WG * PX, TXI = (TX - 1) * S + k, TYI = (WG - 1) * S + k, NIN = (PX - 1) * S + k, TS = TXI * TYI, WS = G * k * k * 4;
@@ -25,16 +44,16 @@ struct P { inW: u32, inH: u32, outW: u32, outH: u32, wOff: u32, bOff: u32, pre: 
 @group(0) @binding(3) var<uniform> p: P;
 var<workgroup> tile: array<${W}, ${TS * CB}>;
 var<workgroup> ws: array<${W}, ${WS * CB}>;
-@compute @workgroup_size(${WG}, ${WG}, 1)
+${zoneHead(zone)}@compute @workgroup_size(${WG}, ${WG}, 1)
 fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3u) {
   let tx0 = wid.x * ${TX}u; let ty0 = wid.y * ${WG}u; let g0 = wid.z * ${G}u;
   let ox0 = tx0 + lid.x * ${PX}u; let oy = ty0 + lid.y;
   let ix0 = i32(tx0 * ${S}u) - ${pad}; let iy0 = i32(ty0 * ${S}u) - ${pad};
   let plane = p.inW * p.inH;
   _ = p.pre;
-`;
+${zoneTest(zone, 'li', 'tx0', `tx0 + ${TX - 1}u`, 'ty0', `ty0 + ${WG - 1}u`)}`;
     for (let g = 0; g < G; g++) for (let n = 0; n < PX; n++) s += `  var a${g}_${n} = wt[p.bOff + g0 + ${g}u];\n`;
-    s += `  for (var c0 = 0u; c0 < ${cin4}u; c0 += ${CB}u) {
+    s += `  if (zon) { for (var c0 = 0u; c0 < ${cin4}u; c0 += ${CB}u) {
     for (var i = li; i < ${TS * CB}u; i += ${WG * WG}u) {
       let cb = i / ${TS}u; let kk = i % ${TS}u;
       let iy = iy0 + i32(kk / ${TXI}u); let ix = ix0 + i32(kk % ${TXI}u);
@@ -62,9 +81,9 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_inde
       }
       s += `      }\n`;
     }
-    s += `    }\n    workgroupBarrier();\n  }\n  if (oy >= p.outH) { return; }\n  let oPlane = p.outW * p.outH;\n`;
+    s += `    }\n    workgroupBarrier();\n  } }\n  if (oy >= p.outH) { return; }\n  let oPlane = p.outW * p.outH;\n`;
     for (let g = 0; g < G; g++) for (let n = 0; n < PX; n++) {
-      s += `  if (ox0 + ${n}u < p.outW) { var r = vec4f(a${g}_${n});`;
+      s += `  if (ox0 + ${n}u < p.outW) { var r = vec4f(a${g}_${n}) * zk;`;
       if (post === 'relu') s += ' r = max(r, vec4f(0.));';
       if (post === 'gelu') s += ' r = gelu(r);';
       if (post === 'tanh10') s += ' r = tanh(r) * 10.;';
@@ -85,7 +104,7 @@ fn gelu(x: vec4f) -> vec4f {
   }
 
   // ---- convolution transposée 4 x 4, pas 2 (même noyau tuilé que RIFE, sans PixelShuffle) ----
-  function convTWGSL({ cin4, G4, PX, G, CB, wh, sh, dh }) {
+  function convTWGSL({ cin4, G4, PX, G, CB, wh, sh, dh, zone = null }) {
     const en = wh || sh || dh ? 'enable f16;' : '';
     const W = vt(wh), M = wh ? 'mat4x4h' : 'mat4x4f';
     const TX = WG * PX, TXI = TX + 2, TYI = WG + 1, TS = TXI * TYI, WS = G * 32, NG = G4 / G;
@@ -97,16 +116,16 @@ struct P { inW: u32, inH: u32, outW: u32, outH: u32, wOff: u32, bOff: u32, pre: 
 @group(0) @binding(3) var<uniform> p: P;
 var<workgroup> tile: array<${W}, ${TS * CB}>;
 var<workgroup> ws: array<${W}, ${WS * CB}>;
-@compute @workgroup_size(${WG}, ${WG}, 1)
+${zoneHead(zone)}@compute @workgroup_size(${WG}, ${WG}, 1)
 fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3u) {
   let py = wid.z / ${NG}u; let g0 = (wid.z % ${NG}u) * ${G}u;
   let n0 = wid.x * ${TX}u; let m0 = wid.y * ${WG}u;
   let n = n0 + lid.x * ${PX}u; let m = m0 + lid.y;
   let iy0 = i32(m0 + py) - 1; let ix0 = i32(n0) - 1;
   let plane = p.inW * p.inH;
-`;
+${zoneTest(zone, 'li', '2u * n0', `2u * n0 + ${2 * TX - 1}u`, '2u * m0', `2u * m0 + ${2 * WG - 1}u`)}`;
     for (let q = 0; q < PX; q++) for (let px = 0; px < 2; px++) for (let g = 0; g < G; g++) s += `  var a${q}_${px}_${g} = wt[p.bOff + g0 + ${g}u];\n`;
-    s += `  for (var c0 = 0u; c0 < ${cin4}u; c0 += ${CB}u) {
+    s += `  if (zon) { for (var c0 = 0u; c0 < ${cin4}u; c0 += ${CB}u) {
     for (var k = li; k < ${TS * CB}u; k += ${WG * WG}u) {
       let cb = k / ${TS}u; let kk = k % ${TS}u;
       let iy = iy0 + i32(kk / ${TXI}u); let ix = ix0 + i32(kk % ${TXI}u);
@@ -137,12 +156,12 @@ fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_inde
       }
       s += `      }\n`;
     }
-    s += `    }\n    workgroupBarrier();\n  }\n  _ = p.pre;\n  if (m >= p.inH) { return; }\n  let oy = 2u * m + py;\n  let oPlane = p.outW * p.outH;\n`;
+    s += `    }\n    workgroupBarrier();\n  } }\n  _ = p.pre;\n  if (m >= p.inH) { return; }\n  let oy = 2u * m + py;\n  let oPlane = p.outW * p.outH;\n`;
     for (let g = 0; g < G; g++) {
       s += `  { let rowb = (g0 + ${g}u) * oPlane + oy * p.outW;\n`;
       for (let q = 0; q < PX; q++) {
         s += `    if (n + ${q}u < p.inW) {`;
-        for (let px = 0; px < 2; px++) s += ` dst[rowb + (n + ${q}u) * 2u + ${px}u] = ${vt(dh)}(a${q}_${px}_${g});`;
+        for (let px = 0; px < 2; px++) s += ` dst[rowb + (n + ${q}u) * 2u + ${px}u] = ${vt(dh)}(vec4f(a${q}_${px}_${g}) * zk);`;
         s += ` }\n`;
       }
       s += `  }\n`;
@@ -675,7 +694,7 @@ ${MAIN} {
   }
 }
 `;
-  const splatGatherWGSL = ({ sh, dh }) => `${sh || dh ? 'enable f16;' : ''}
+  const splatGatherWGSL = ({ sh, dh, den: withDen = false }) => `${sh || dh ? 'enable f16;' : ''}
 ${SPLAT_P}
 @group(0) @binding(0) var<storage, read> val: array<${vt(sh)}>;
 @group(0) @binding(1) var<storage, read> flow: array<vec4f>;
@@ -701,7 +720,97 @@ ${MAIN} {
     acc += w * vec4f(val[base + i]); den += w;
     e = links[e - 1u]; seen++;
   }
-  dst[base + o] = ${vt(dh)}(acc / (den + 1e-7));
+  dst[base + o] = ${vt(dh)}(${withDen ? 'vec4f((acc / (den + 1e-7)).xyz, den)' : 'acc / (den + 1e-7)'});
+}
+`;
+
+  // ---- fusion sélective (tools/gmfss/selective.py) ----
+  // Score d'une tuile de 64 px : désaccord entre les deux images déplacées en pleine taille (moyenne des 3 canaux,
+  // 1 là où l'une a un trou), moyenné par blocs de 8 px, maximum sur la tuile. Un groupe par tuile.
+  const tileScoreWGSL = (h) => `${h ? 'enable f16;' : ''}
+struct P { W: u32, H: u32, gw: u32, _b: u32 };
+@group(0) @binding(0) var<storage, read> w0: array<vec4f>;
+@group(0) @binding(1) var<storage, read> w1: array<vec4f>;
+@group(0) @binding(2) var<storage, read_write> score: array<vec4f>;
+@group(0) @binding(3) var<uniform> p: P;
+var<workgroup> block: array<f32, 64>;
+@compute @workgroup_size(8, 8, 1)
+fn main(@builtin(local_invocation_id) lid: vec3u, @builtin(local_invocation_index) li: u32, @builtin(workgroup_id) wid: vec3u) {
+  let x0 = wid.x * 64u + lid.x * 8u; let y0 = wid.y * 64u + lid.y * 8u;
+  var s = 0.;
+  for (var y = y0; y < y0 + 8u; y++) {
+    for (var x = x0; x < x0 + 8u; x++) {
+      let a = w0[y * p.W + x]; let b = w1[y * p.W + x];
+      var d = (abs(a.x - b.x) + abs(a.y - b.y) + abs(a.z - b.z)) / 3.;
+      if (a.w < 1e-3 || b.w < 1e-3) { d = max(d, 1.); }
+      s += d;
+    }
+  }
+  block[li] = s / 64.;
+  workgroupBarrier();
+  if (li == 0u) {
+    var m = 0.;
+    for (var k = 0u; k < 64u; k++) { m = max(m, block[k]); }
+    score[wid.y * p.gw + wid.x] = vec4f(m, 0., 0., 0.);
+  }
+}
+`;
+  // tuiles choisies (score > seuil) et zone de calcul de la fusion (choisies + une tuile autour)
+  const tileMaskWGSL = `
+struct P { gw: u32, gh: u32, th: f32, _b: u32 };
+@group(0) @binding(0) var<storage, read> score: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> sel: array<u32>;
+@group(0) @binding(2) var<storage, read_write> zone: array<u32>;
+@group(0) @binding(3) var<uniform> p: P;
+${MAIN} {
+  if (id.x >= p.gw || id.y >= p.gh) { return; }
+  let i = id.y * p.gw + id.x;
+  sel[i] = select(0u, 1u, score[i].x > p.th);
+  var z = 0u;
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let x = i32(id.x) + dx; let y = i32(id.y) + dy;
+      if (x >= 0 && y >= 0 && x < i32(p.gw) && y < i32(p.gh) && score[u32(y) * p.gw + u32(x)].x > p.th) { z = 1u; }
+    }
+  }
+  zone[i] = z;
+}
+`;
+  // image finale : fusion sur les tuiles choisies ; ailleurs, mélange pondéré des deux images déplacées en pleine
+  // taille (trous : image RIFE à demi-taille, agrandie en bilinéaire).
+  const composeWGSL = (fh) => `${fh ? 'enable f16;' : ''}
+struct P { W: u32, H: u32, gw: u32, _b: u32 };
+struct Gl { t: f32 };
+@group(0) @binding(0) var<storage, read> w0: array<vec4f>;
+@group(0) @binding(1) var<storage, read> w1: array<vec4f>;
+@group(0) @binding(2) var<storage, read> rife: array<vec4f>;
+@group(0) @binding(3) var<storage, read> fus: array<${vt(fh)}>;
+@group(0) @binding(4) var<storage, read> sel: array<u32>;
+@group(0) @binding(5) var<storage, read_write> dst: array<vec4f>;
+@group(0) @binding(6) var<uniform> p: P;
+@group(0) @binding(7) var<uniform> gl: Gl;
+fn rifeAt(x: i32, y: i32) -> vec3f {
+  let w = i32(p.W / 2u); let h = i32(p.H / 2u);
+  return rife[u32(clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1))].xyz;
+}
+${MAIN} {
+  if (id.x >= p.W || id.y >= p.H) { return; }
+  let i = id.y * p.W + id.x;
+  var v: vec3f;
+  if (sel[(id.y / 64u) * p.gw + id.x / 64u] != 0u) {
+    v = vec4f(fus[i]).xyz;
+  } else {
+    let t = gl.t; let a = w0[i]; let b = w1[i];
+    let dd = (1. - t) * a.w + t * b.w;
+    if (dd < 1e-4) {
+      let q = (vec2f(id.xy) + 0.5) * 0.5 - 0.5;
+      let f = floor(q); let l = q - f; let x = i32(f.x); let y = i32(f.y);
+      v = mix(mix(rifeAt(x, y), rifeAt(x + 1, y), l.x), mix(rifeAt(x, y + 1), rifeAt(x + 1, y + 1), l.x), l.y);
+    } else {
+      v = ((1. - t) * a.w * a.xyz + t * b.w * b.xyz) / (dd + 1e-7);
+    }
+  }
+  dst[i] = vec4f(clamp(v, vec3f(0.), vec3f(1.)), 0.);
 }
 `;
 
@@ -721,7 +830,7 @@ ${MAIN} {
     // wbuf : poids sur le GPU (vec4h si half, sinon vec4f) ; layers : manifeste de l'export
     constructor(device, wbuf, layers, half) {
       this.device = device; this.wbuf = wbuf; this.L = layers; this.half = half;
-      this.pipes = new Map(); this.pool = []; this.buffers = []; this.ops = null; this.keep = false; this.taps = {};
+      this.pipes = new Map(); this.pool = []; this.buffers = []; this.ops = null; this.keep = false; this.taps = {}; this.zone = null;
       this.maxWS = device.limits.maxComputeWorkgroupStorageSize; // mémoire de groupe disponible
       this.tune = globalThis.GMFSS_TUNE || {}; // banc : formes des groupes imposées
       this.gl = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -810,9 +919,10 @@ ${MAIN} {
       const fit = () => { while (CB > 1 && (cin4 % CB || need() > this.maxWS)) CB--; };
       fit();
       while (need() > this.maxWS && (PX > 1 || G > 1)) { if (G > 1) G >>= 1; else PX >>= 1; }
-      const code = convWGSL({ cin4, k, S, pad, pre: pre !== null, post, PX, G, CB, wh: this.half, sh: x.half, dh: out.half });
+      const zone = this.zoneOf(outW);
+      const code = convWGSL({ cin4, k, S, pad, pre: pre !== null, post, PX, G, CB, wh: this.half, sh: x.half, dh: out.half, zone });
       const u = this.uniform([x.w, x.h, outW, outH, l.w, l.b, { f: pre ?? 0 }, 0]);
-      this.add(code, [x.buf, out.buf, this.wbuf, u], Math.ceil(outW / (WG * PX)), Math.ceil(outH / WG), cout4 / G);
+      this.add(code, [x.buf, out.buf, this.wbuf, u, ...(zone ? [this.zone.buf] : [])], Math.ceil(outW / (WG * PX)), Math.ceil(outH / WG), cout4 / G);
       return out;
     }
     convT(name, x) {
@@ -822,9 +932,28 @@ ${MAIN} {
       let { PX, G, CB } = { PX: 4, G: 4, CB: 2, ...this.tune.t };
       while (G4 % G) G--;
       while (CB > 1 && (cin4 % CB || ((WG * PX + 2) * (WG + 1) + G * 32) * CB * bpe > this.maxWS)) CB--;
-      const code = convTWGSL({ cin4, G4, PX, G, CB, wh: this.half, sh: x.half, dh: out.half });
+      const zone = this.zoneOf(out.w);
+      const code = convTWGSL({ cin4, G4, PX, G, CB, wh: this.half, sh: x.half, dh: out.half, zone });
       const u = this.uniform([x.w, x.h, out.w, out.h, l.w, l.b, { f: 0 }, 0]);
-      this.add(code, [x.buf, out.buf, this.wbuf, u], Math.ceil(x.w / (WG * PX)), Math.ceil(x.h / WG), 2 * (G4 / G));
+      this.add(code, [x.buf, out.buf, this.wbuf, u, ...(zone ? [this.zone.buf] : [])], Math.ceil(x.w / (WG * PX)), Math.ceil(x.h / WG), 2 * (G4 / G));
+      return out;
+    }
+    // fusion sélective : this.zone = { buf, W, gw, gh } pendant l'enregistrement des convolutions concernées
+    zoneOf(outW) {
+      const z = this.zone;
+      return z ? { f: z.W / outW, gw: z.gw, gh: z.gh } : null;
+    }
+    tileScore(w0, w1) {
+      const gw = w0.w / 64, gh = w0.h / 64, out = this.alloc(1, gw, gh, true);
+      this.add(tileScoreWGSL(false), [w0.buf, w1.buf, out.buf, this.uniform([w0.w, w0.h, gw, 0], 16)], gw, gh);
+      return out;
+    }
+    tileMask(score, th, sel, zone) {
+      this.add(tileMaskWGSL, [score.buf, sel, zone, this.uniform([score.w, score.h, { f: th }, 0], 16)], Math.ceil(score.w / WG), Math.ceil(score.h / WG));
+    }
+    compose(w0, w1, rife, fus, sel) {
+      const out = this.alloc(3, w0.w, w0.h, true), gw = w0.w / 64;
+      this.add(composeWGSL(fus.half), [w0.buf, w1.buf, rife.buf, fus.buf, sel, out.buf, this.uniform([w0.w, w0.h, gw, 0], 16), this.gl], Math.ceil(w0.w / WG), Math.ceil(w0.h / WG));
       return out;
     }
     // inputs : 1 à 3 tenseurs de même forme ; dst/dOff : écrire dans un tenseur plus grand (concaténation)
@@ -925,10 +1054,10 @@ ${MAIN} {
       const u = this.uniform([flow.w, flow.h, side, side], 16);
       this.add(splatLinkWGSL, [flow.buf, lists.heads.buf, lists.links.buf, u, this.gl], Math.ceil(flow.w / WG), Math.ceil(flow.h / WG));
     }
-    splatGather(val, flow, metric, side, lists) {
-      const out = this.alloc(val.c, val.w, val.h, !val.half);
+    splatGather(val, flow, metric, side, lists, { den = false } = {}) {
+      const out = this.alloc(den ? 4 : val.c, val.w, val.h, den || !val.half);
       const u = this.uniform([val.w, val.h, side, side], 16);
-      this.add(splatGatherWGSL({ sh: val.half, dh: out.half }), [val.buf, flow.buf, metric.buf, lists.heads.buf, lists.links.buf, out.buf, u, this.gl], Math.ceil(val.w / WG), Math.ceil(val.h / WG), val.planes);
+      this.add(splatGatherWGSL({ sh: val.half, dh: out.half, den }), [val.buf, flow.buf, metric.buf, lists.heads.buf, lists.links.buf, out.buf, u, this.gl], Math.ceil(val.w / WG), Math.ceil(val.h / WG), val.planes);
       return out;
     }
     shuffle(x) {
