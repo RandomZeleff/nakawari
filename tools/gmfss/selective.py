@@ -181,7 +181,7 @@ def preview():
     lab = lambda t, x: f"drawtext={font}:text='{t}':x={x}:y=14:fontsize=30:fontcolor=white:box=1:boxcolor=black@0.7:boxborderw=6"
     for spec in [s for s in args.clips.split(',') if s]:
         path, start = spec.rsplit('@', 1)
-        name = os.path.splitext(os.path.basename(path))[0].split('_')[0]
+        name = os.path.splitext(os.path.basename(path))[0].split('_')[0] + (f'-{start}' if start not in ('0', '720') else '')
         enc = lambda out, w, vf: subprocess.Popen(['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{w}x{H}',
             '-r', '12', '-i', 'pipe:0', '-vf', vf, '-c:v', 'hevc_nvenc', '-cq', '18', '-pix_fmt', 'yuv420p', out], stdin=subprocess.PIPE)
         sbs = enc(os.path.join(args.preview, f'{name}-fusion-selective-ralenti.mp4'), 2 * W,

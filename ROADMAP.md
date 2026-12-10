@@ -172,7 +172,9 @@ Ralentis 1080p (`selective.py --preview <dossier> --clips …`, 12 i/s, image de
 et `*-tuiles-fusionnees-ralenti.mp4` (rouge = fusionné), dans upscaler-extension/tools/.cache/studio-compare.
 Tuiles fusionnées : One Piece 41 %, Demon Slayer 11 %, JJK 53 %. À mon œil : pas de couture visible, côté sélectif un
 peu plus net (traits fins non adoucis) ; zones sombres en mouvement souvent laissées au mélange (écarts faibles en
-valeur absolue) : à surveiller. Verdict à l'œil de l'utilisateur attendu avant les noyaux.
+valeur absolue) : à surveiller. Utilisateur : aucun défaut vu, mais extraits peu animés. Test ajouté sur One Piece 1112 (jamais vu à
+l'entraînement), haki des rois à 11:05 et 14:45 (`onepiece-{665,885}-*-ralenti.mp4`) : 65 et 71 % de tuiles fusionnées,
+la règle garde la fusion sur les éclairs et les débris ; aucune différence visible à mon œil côte à côte.
 Reste ensuite : noyaux (convolutions qui sautent les tuiles
 inactives, zone active élargie selon le champ récepteur, plutôt que des tuiles empaquetées avec marges).
 
