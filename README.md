@@ -22,6 +22,8 @@ ce dépôt sert à le pousser aussi loin que possible, sans contrainte de compat
 | `tools/gmfss/preview.py` | vidéo de comparaison PyTorch |
 | `tools/gmfss/page.mjs` | ouvre une page de banc dans Chrome sans fenêtre et affiche son journal |
 | `tools/gmfss/suivi.py` | serveur du tableau de suivi (téléphone) |
+| `native/probe.mjs`, `native/gemm.mjs` | hors navigateur (dawn.node, Vulkan) : sonde et banc des cœurs tensoriels |
+| `test/tensor-probe.html` | même sonde dans Chrome |
 
 `tools/.cache/` (ignoré) contient données, runs, poids exportés et vidéos de comparaison. Rien de tout ça n'est publié :
 les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et les épisodes sont protégés.
@@ -32,6 +34,9 @@ les poids dérivent de ceux de GMFSS, dont la licence n'est pas indiquée, et le
   `weights/train_log_gmfss_union`.
 - Serveur local à la racine : `python -m http.server 8123 --bind 127.0.0.1`.
 - Chrome avec WebGPU et `shader-f16` (le panneau navigateur intégré n'a pas WebGPU).
+- Hors navigateur : `npm install --ignore-scripts webgpu` dans un dossier à part, copier `C:\Windows\System32ulkan-1.dll`
+  à côté de `dist/win32-x64/dawn.node` (sinon Dawn n'arrive pas à charger Vulkan, erreur 87), puis
+  `node native/gemm.mjs <ce dossier>`.
 
 ```
 <DRBA>/.venv/Scripts/python.exe -I -B tools/gmfss/train.py --drba <DRBA> --widths 20,40,64 --name essai4 \

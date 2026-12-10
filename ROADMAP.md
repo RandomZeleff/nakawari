@@ -7,20 +7,44 @@ le 10/12/2026.
 Rappel des coûts (RTX 4060, 1920×1152, slim4) : paire ~347 ms (transformer GMFlow 240, dont attention ~160) ;
 image ajoutée 53 ms (fusion 42, splatting 9) ; 6 à 7 images ajoutées par paire en anime.
 
-## Priorités
+## File de tests (dans l'ordre)
 
-1. **Mouvement léger** à la place de GMFlow (NeuFlow v2) : la paire est le deuxième poste et le plus gros bloc unique.
-2. **Fusion sélective** : correction lourde seulement sur les zones difficiles (M2M-SSR, UGSP), le reste par mélange.
-3. **Ghosting** : indexation par la distance + champ de mouvement bidirectionnel (InterpAny-Clearer, BiM-VFI).
-4. **Cœurs tensoriels** : bloqués dans Chrome sur ce PC (voir A.1) ; à tester hors navigateur.
+Toutes les idées retenues, à tester une par une ; chaque ligne renvoie au détail plus bas.
+
+1. **Attention sur cœurs tensoriels + FlashAttention** (A.1, A.3) : la partie la plus « calcul » du modèle, ~160 ms par paire.
+2. **Mouvement léger NeuFlow v2** à la place de GMFlow (B.1) : la paire est le plus gros bloc unique.
+3. **Fusion sélective en tuiles denses** (A.5, B.4) : correction lourde seulement sur les zones difficiles.
+4. **Lot de t + noyaux fusionnés** (A.2, A.4) : la fusion est limitée par la mémoire, pas par le calcul.
+5. **Contre le ghosting** : indexation par la distance (C.1) puis champ bidirectionnel BiM-VFI (B.3).
+6. **Convolution implicite sur cœurs tensoriels** (A.1) : tuile d'entrée en mémoire de groupe, pas de matrice dépliée.
+7. **Grands mouvements** : SGM-VFI, segments AnimeInterp, GMA + perte de style (B.2).
+8. **Entraînement** : cohérence de texture (C.2), Chamfer pondérée comme mesure du trait (C.3), données AnimeRun (C.4),
+   t réalistes (C.5).
+9. **Fusion qui prédit une correction**, largeurs rééquilibrées, RepVGG (B.5) ; puis version propre sans GMFSS (C.6).
+10. **En dernier** : int8 (B.6), professeur génératif ToonCrafter (C.7).
 
 ## A. Moteur, sans réentraîner
 
-1. [ ] **Cœurs tensoriels.** `chromium-experimental-subgroup-matrix` n'est pas exposé ici (Chrome 158, `test/tensor-probe.html`) :
-   Chrome n'a que le backend D3D12 (« Driver Vulkan API version : Not supported »), et Dawn n'active la fonction en
-   D3D12 qu'avec un pilote de niveau « algèbre linéaire » ≥ 1.0. Côté Vulkan, Dawn l'active avec les matrices
-   coopératives. Piste : banc hors navigateur avec dawn.node (npm `webgpu`, backend `vulkan`). Un noyau matmul-mma
-   accordé montre ×7 de moyenne géométrique contre ONNX Runtime là où les unités matricielles existent.
+1. [~] **Cœurs tensoriels.** Pas dans Chrome sur ce PC (Chrome 158, `test/tensor-probe.html`) : Chrome n'y a que
+   D3D12 (« Driver Vulkan API version : Not supported »), et Dawn n'y active la fonction qu'avec un pilote de niveau
+   « algèbre linéaire » ≥ 1.0. **Disponibles hors navigateur** avec dawn.node (npm `webgpu` 0.6.2, backend Vulkan,
+   `native/`) : 12 configurations, dont f16 16×16×16 (cumul f16 ou f32) et int8 16×16×32 ; sous-groupes de 32.
+   Mesure du 10/12 (`native/gemm.mjs`, noyau simple sans mémoire de groupe, cumul f32, même erreur que le noyau
+   classique) :
+
+   | Forme | Matrices | Classique | Gain |
+   |---|---|---|---|
+   | Carré 4096 | 7,1 TMAC/s | 2,3 TMAC/s | ×3,1 |
+   | Conv 28→32, 960×576 (matrice dépliée) | 2,4 | 1,2 | ×2,1 |
+   | Conv 128→32, 960×576 (dépliée) | 1,2 | 1,1 | ×1,1 |
+   | Conv 64→64, 480×288 (dépliée) | 2,8 | 2,2 | ×1,3 |
+
+   Lecture : gros gain quand le calcul domine (attention, produits carrés), faible sur nos convolutions étroites
+   limitées par la mémoire, surtout avec une matrice dépliée (nos vraies convolutions font la tête 1 en 5,8 ms, pas
+   16,6). Suites : attention sur matrices ; convolution implicite (tuile d'entrée partagée en mémoire de groupe) ;
+   noyau carré avec mémoire de groupe pour trouver le plafond (la 4060 est loin des 7 TMAC/s). Contrainte : hors
+   Chrome, donc un moteur de rendu labo en Node (décodage et encodage par ffmpeg), pas le Studio du site.
+   Un noyau matmul-mma accordé montre ×7 de moyenne géométrique contre ONNX Runtime là où les unités existent.
 2. [ ] **Noyaux fusionnés.** ANVIL (2026) mesure sur RIFE que les convolutions ne font que ~5 % des cycles : le reste
    est limité par la mémoire. PReLU, sommes résiduelles et redimensionnements à fondre dans les convolutions ;
    ConvTranspose → PixelShuffle.
@@ -76,7 +100,7 @@ image ajoutée 53 ms (fusion 42, splatting 9) ; 6 à 7 images ajoutées par pair
 
 - Subgroup matrix : [Dawn, Vulkan](https://dawn.googlesource.com/dawn/+/refs/heads/chromium/7950/src/dawn/native/vulkan/PhysicalDeviceVk.cpp),
   [Dawn, D3D12](https://dawn.googlesource.com/dawn/+/59d283c4b5c568397b9c369be1f60d39304ea03a/src/dawn/native/d3d12/PhysicalDeviceD3D12.cpp),
-  [GPU Goldmines (matmul-mma)](https://arxiv.org/pdf/2610.17321), [dawn.node / npm webgpu](https://www.npmjs.com/package/webgpu)
+  [GPU Goldmines (matmul-mma)](https://arxiv.org/pdf/2610.17321), [dawn.node / npm webgpu](https://www.npmjs.com/package/webgpu), [tests subgroup matrix de Dawn](https://dawn.googlesource.com/dawn/+/refs/heads/main/src/dawn/tests/end2end/SubgroupMatrixTests.cpp)
 - [ANVIL](https://arxiv.org/abs/2603.26835) · [M2M](https://arxiv.org/abs/2204.03513) · [M2M-SSR](https://arxiv.org/abs/2310.18946) · [UGSP](https://arxiv.org/abs/2307.16555)
 - [NeuFlow v2](https://arxiv.org/abs/2408.10161) · [SGM-VFI](https://arxiv.org/abs/2404.06913) · [BiM-VFI](https://arxiv.org/abs/2412.11365) · [AnimeInterp](https://github.com/lisiyao21/AnimeInterp) · [GMA + style (IPSJ 2025)](https://www.ipsj.or.jp/event/taikai/87/WEB/data/pdf/6S-03.html)
 - [InterpAny-Clearer](https://arxiv.org/abs/2311.08007) · [Cohérence de texture](https://arxiv.org/abs/2203.10291) · [TPS-Inbetween](https://arxiv.org/abs/2408.09131)
